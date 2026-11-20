@@ -38,6 +38,8 @@
 
 ## 云端部署
 
+后续更新支持 GitHub **Actions → Deploy → Run workflow** 手动一键发布。首次启用步骤、数据保留和失败回滚说明见 [一键更新](deploy/UPDATES.md)。
+
 本地部署补充：网页现在必须配置访问密码，缺少配置时拒绝访问。密码使用随机盐和 PBKDF2-SHA256（600,000 次迭代），不保存明文。连续失败 5 次会对整个访问账户锁定 15 分钟，切换浏览器或重启网页进程不能重置计数；这也意味着他人可通过连续失败暂时阻止正常登录。会话最长 8 小时，退出、过期或密码哈希更换后需要重新登录，不使用持久登录 Cookie。
 
 针对 Ubuntu 22.04 / Python 3.10 的首次安装文件在 `deploy/`。`bash deploy/install.sh` 安装到 `/opt/hyperliquid-monitor`，创建独立服务用户；已存在该目录时拒绝覆盖。安装脚本不会启动服务、设置密码或开放网页。`requirements.lock.txt` 固定本次验证所使用的 Python 依赖版本。

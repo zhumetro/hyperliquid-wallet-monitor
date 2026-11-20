@@ -1,0 +1,21 @@
+[Unit]
+Description=Hyperliquid wallet collector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=hl-monitor
+Group=hl-monitor
+WorkingDirectory=/opt/hyperliquid-monitor
+ExecStart=/opt/hyperliquid-monitor/.venv/bin/python -u collector.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/hyperliquid-monitor/data /opt/hyperliquid-monitor/logs
+
+[Install]
+WantedBy=multi-user.target

@@ -38,6 +38,27 @@
 
 ## 云端部署
 
+本地部署补充：网页现在必须配置访问密码，缺少配置时拒绝访问。密码使用随机盐和 PBKDF2-SHA256（600,000 次迭代），不保存明文。连续失败 5 次会对整个访问账户锁定 15 分钟，切换浏览器或重启网页进程不能重置计数；这也意味着他人可通过连续失败暂时阻止正常登录。会话最长 8 小时，退出、过期或密码哈希更换后需要重新登录，不使用持久登录 Cookie。
+
+针对 Ubuntu 22.04 / Python 3.10 的首次安装文件在 `deploy/`。`bash deploy/install.sh` 安装到 `/opt/hyperliquid-monitor`，创建独立服务用户；已存在该目录时拒绝覆盖。安装脚本不会启动服务、设置密码或开放网页。`requirements.lock.txt` 固定本次验证所使用的 Python 依赖版本。
+
+安装后，由管理员在终端亲自创建密码（至少 10 个字符）：
+
+```bash
+/opt/hyperliquid-monitor/.venv/bin/python /opt/hyperliquid-monitor/auth.py /etc/hyperliquid-monitor/auth.json
+chown root:hl-monitor /etc/hyperliquid-monitor/auth.json
+chmod 640 /etc/hyperliquid-monitor/auth.json
+systemctl enable --now hyperliquid-collector.service hyperliquid-dashboard.service hyperliquid-backup.timer
+```
+
+网页只监听 `127.0.0.1:8501`。由管理员运行 `bash deploy/finish.sh`，交互设置密码、启动服务并添加针对 `47.93.63.100` 的 HTTP Nginx 入口；不会覆盖现有默认站点。首次部署中途失败时，应先检查已写入的文件后再处理，不可盲目重复运行脚本。
+
+按所有者选择使用 HTTP，访问地址为 `http://47.93.63.100`。HTTP 不加密密码和页面传输，请仅使用专用、不复用的随机长密码。上线验证包括登录成功和失败、退出后访问、两个 systemd 服务状态以及 collector 的实际更新。
+
+每日备份使用 SQLite backup API，在同一服务器的 `data/backups/` 保存最多 7 个完整副本；这不能替代异地备份，也不包含访问密码配置。生产使用需留意磁盘空间和数据库增长。中国内地公网网站的备案要求同样适用于纯 IP 访问，备案由所有者另行办理。
+
+本地测试网页时，先用 `python auth.py /安全目录/auth.json` 创建哈希，再设置 `HL_AUTH_FILE` 指向该文件。`HL_AUTH_STATE` 可指定登录失败计数数据库，默认放在项目 `data/auth-state.db`。
+
 1. 推送代码到 GitHub；不要提交 `data/`、`logs/`、`.venv/`、`wallets.csv` 或数据库。
 2. 服务器 clone 仓库并安装 `requirements.txt`。
 3. 首次启动自动创建 `data/monitor.db`；通过 Streamlit 钱包管理页添加地址。

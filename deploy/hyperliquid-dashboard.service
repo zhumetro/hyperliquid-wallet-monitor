@@ -1,0 +1,23 @@
+[Unit]
+Description=Hyperliquid password-protected dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=hl-monitor
+Group=hl-monitor
+WorkingDirectory=/opt/hyperliquid-monitor
+Environment=HL_AUTH_FILE=/etc/hyperliquid-monitor/auth.json
+Environment=HL_AUTH_STATE=/opt/hyperliquid-monitor/data/auth-state.db
+ExecStart=/opt/hyperliquid-monitor/.venv/bin/python -m streamlit run app.py --server.address=127.0.0.1 --server.port=8501 --server.headless=true --browser.gatherUsageStats=false --client.showErrorDetails=none
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/hyperliquid-monitor/data /opt/hyperliquid-monitor/logs
+
+[Install]
+WantedBy=multi-user.target

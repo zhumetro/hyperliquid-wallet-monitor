@@ -1,0 +1,14 @@
+[Unit]
+Description=Consistent SQLite backup for Hyperliquid
+
+[Service]
+Type=oneshot
+User=hl-monitor
+Group=hl-monitor
+WorkingDirectory=/opt/hyperliquid-monitor
+ExecStart=/opt/hyperliquid-monitor/.venv/bin/python deploy/backup.py
+UMask=0077
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/hyperliquid-monitor/data

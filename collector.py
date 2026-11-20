@@ -1,5 +1,6 @@
 from __future__ import annotations
 import csv,json,logging,threading,time
+from logging.handlers import RotatingFileHandler
 from datetime import datetime,timezone
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,8 @@ from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_led
 ROOT=Path(__file__).resolve().parent
 CFG=json.loads((ROOT/'config.json').read_text(encoding='utf-8'))
 DB_PATH=str(ROOT/CFG.get('database_path','data/monitor.db')); API_URL=CFG.get('api_url','https://api.hyperliquid.xyz/info'); WS_URL=CFG.get('ws_url','wss://api.hyperliquid.xyz/ws')
-logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s',handlers=[logging.StreamHandler(),logging.FileHandler(ROOT/'logs'/'collector.log',encoding='utf-8')]); log=logging.getLogger('hl-monitor')
+(ROOT/'logs').mkdir(exist_ok=True)
+logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s',handlers=[logging.StreamHandler(),RotatingFileHandler(ROOT/'logs'/'collector.log',maxBytes=5*1024*1024,backupCount=3,encoding='utf-8')]); log=logging.getLogger('hl-monitor')
 class Client:
     def __init__(self): self.s=requests.Session(); self.s.headers.update({'Content-Type':'application/json','User-Agent':'HL-Wallet-Monitor/2.0'})
     def info(self,payload:dict[str,Any]):
@@ -69,8 +71,11 @@ class UserFillsSocket(threading.Thread):
                 self.ws=websocket.create_connection(WS_URL,timeout=20,enable_multithread=True)
                 for a in addresses:self.ws.send(json.dumps({'method':'subscribe','subscription':{'type':'userFills','user':a}}))
                 set_status(DB_PATH,'websocket_status','Connected');self.ws.settimeout(5)
+                last_ping=time.monotonic()
                 while not self.stop_event.is_set():
                     if [w['address'] for w in list_wallets(DB_PATH,True)[:10]]!=addresses:break
+                    if time.monotonic()-last_ping>=25:
+                        self.ws.send(json.dumps({'method':'ping'}));last_ping=time.monotonic()
                     try:raw=self.ws.recv()
                     except websocket.WebSocketTimeoutException:continue
                     if not raw:break

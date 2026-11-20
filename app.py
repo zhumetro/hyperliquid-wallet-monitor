@@ -9,6 +9,7 @@ import pandas as pd
 import streamlit as st
 
 from db import connect, init_db, list_wallets, save_wallet, set_wallet_enabled, get_status
+from auth import ensure_authenticated, require_login
 
 ROOT = Path(__file__).resolve().parent
 CFG = json.loads((ROOT / 'config.json').read_text(encoding='utf-8'))
@@ -17,6 +18,7 @@ ADDR_RE = re.compile(r'^0x[a-fA-F0-9]{40}$')
 EPS = 1e-10
 
 st.set_page_config(page_title='Hyperliquid Trader Monitor V2', page_icon='📡', layout='wide')
+require_login()
 init_db(DB_PATH)
 
 
@@ -106,6 +108,7 @@ def render_live_page():
 
     @st.fragment(run_every='5s')
     def live_panel():
+        ensure_authenticated()
         wallets, labels = wallet_options()
         c1, c2, c3 = st.columns([1.4, 1, 1])
         with c1:

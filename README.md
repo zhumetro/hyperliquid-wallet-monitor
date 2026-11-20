@@ -38,6 +38,8 @@
 
 ## 云端部署
 
+当前阿里云实例、目录与服务、日常更新、备份恢复、资源基线和排障方法统一记录在 [部署与运维手册](deploy/OPERATIONS.md)。
+
 后续更新支持 GitHub **Actions → Deploy → Run workflow** 手动一键发布。首次启用步骤、数据保留和失败回滚说明见 [一键更新](deploy/UPDATES.md)。
 
 本地部署补充：网页现在必须配置访问密码，缺少配置时拒绝访问。密码使用随机盐和 PBKDF2-SHA256（600,000 次迭代），不保存明文。连续失败 5 次会对整个访问账户锁定 15 分钟，切换浏览器或重启网页进程不能重置计数；这也意味着他人可通过连续失败暂时阻止正常登录。会话最长 8 小时，退出、过期或密码哈希更换后需要重新登录，不使用持久登录 Cookie。
@@ -61,11 +63,7 @@ systemctl enable --now hyperliquid-collector.service hyperliquid-dashboard.servi
 
 本地测试网页时，先用 `python auth.py /安全目录/auth.json` 创建哈希，再设置 `HL_AUTH_FILE` 指向该文件。`HL_AUTH_STATE` 可指定登录失败计数数据库，默认放在项目 `data/auth-state.db`。
 
-1. 推送代码到 GitHub；不要提交 `data/`、`logs/`、`.venv/`、`wallets.csv` 或数据库。
-2. 服务器 clone 仓库并安装 `requirements.txt`。
-3. 首次启动自动创建 `data/monitor.db`；通过 Streamlit 钱包管理页添加地址。
-4. 使用 systemd/supervisor 将 collector 设为常驻服务；Streamlit 单独运行并通过防火墙/VPN限制访问。
-5. 定期备份 SQLite。更新前停止 collector 并备份数据库，更新后再启动。
+当前服务器的应用目录是发布文件，不是 Git checkout；后续通过 Actions 发送测试通过的发布包更新，不在服务器执行 `git pull`。通过网页管理钱包，日常更新会保留密码、配置和数据库。具体操作见上述手册。
 
 ## V1 数据迁移
 

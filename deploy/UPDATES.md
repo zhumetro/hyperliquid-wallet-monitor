@@ -1,5 +1,7 @@
 # 一键更新
 
+当前服务器信息、日常维护和恢复步骤见 [部署与运维手册](OPERATIONS.md)。本文说明发布机制及首次启用方式。
+
 首次配置完成后，进入 GitHub 仓库 **Actions → Deploy → Run workflow**，保持 workflow 分支为 `main`，直接点击运行。
 
 - `ref` 默认 `main`，也可填写已知完整提交 SHA。实际发布的是测试通过的那个提交，不会在测试后重新拉取可能变化的 main。

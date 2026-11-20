@@ -1,0 +1,115 @@
+from __future__ import annotations
+import json, sqlite3
+from pathlib import Path
+from typing import Any
+
+def connect(db_path: str):
+    p=Path(db_path); p.parent.mkdir(parents=True,exist_ok=True)
+    c=sqlite3.connect(p,timeout=30); c.row_factory=sqlite3.Row
+    c.execute('PRAGMA journal_mode=WAL'); c.execute('PRAGMA synchronous=NORMAL'); return c
+
+def init_db(db_path: str):
+    with connect(db_path) as c:
+        c.executescript('''
+        CREATE TABLE IF NOT EXISTS wallets(address TEXT PRIMARY KEY,label TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,notes TEXT NOT NULL DEFAULT '',added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS fills(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',coin TEXT NOT NULL,time_ms INTEGER NOT NULL,tid TEXT NOT NULL DEFAULT '',hash TEXT NOT NULL DEFAULT '',oid TEXT NOT NULL DEFAULT '',side TEXT,dir TEXT,px REAL,sz REAL,start_position REAL,closed_pnl REAL,fee REAL,fee_token TEXT,crossed INTEGER,raw_json TEXT NOT NULL,UNIQUE(address,dex,coin,time_ms,tid,oid,px,sz,side));
+        CREATE INDEX IF NOT EXISTS idx_fills_wallet_time ON fills(address,time_ms);
+        CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',time_ms INTEGER NOT NULL,account_value REAL,total_ntl_pos REAL,total_margin_used REAL,withdrawable REAL,raw_json TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_snapshots_wallet_time ON snapshots(address,time_ms);
+        CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',coin TEXT NOT NULL,time_ms INTEGER NOT NULL,szi REAL,entry_px REAL,position_value REAL,margin_used REAL,leverage_setting REAL,leverage_type TEXT,liquidation_px REAL,return_on_equity REAL,raw_json TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_positions_wallet_coin_time ON positions(address,dex,coin,time_ms);
+        CREATE TABLE IF NOT EXISTS ledger_updates(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,time_ms INTEGER NOT NULL,hash TEXT NOT NULL DEFAULT '',event_type TEXT NOT NULL DEFAULT '',amount REAL,raw_json TEXT NOT NULL,UNIQUE(address,time_ms,hash,event_type));
+        CREATE TABLE IF NOT EXISTS cursors(address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',last_fill_time_ms INTEGER NOT NULL DEFAULT 0,last_ledger_poll_ms INTEGER NOT NULL DEFAULT 0,last_snapshot_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(address,dex));
+        CREATE TABLE IF NOT EXISTS app_status(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS trade_cycles(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',coin TEXT NOT NULL,direction TEXT NOT NULL,start_time_ms INTEGER NOT NULL,end_time_ms INTEGER,avg_entry_px REAL,exit_avg_px REAL,opened_size REAL NOT NULL DEFAULT 0,closed_size REAL NOT NULL DEFAULT 0,realized_pnl REAL NOT NULL DEFAULT 0,fees REAL NOT NULL DEFAULT 0,status TEXT NOT NULL,fill_count INTEGER NOT NULL DEFAULT 0,raw_note TEXT NOT NULL DEFAULT '');
+        CREATE INDEX IF NOT EXISTS idx_cycles_wallet_time ON trade_cycles(address,start_time_ms);
+        ''')
+        cols={r['name'] for r in c.execute('PRAGMA table_info(wallets)')}
+        if 'updated_at' not in cols:
+            c.execute('ALTER TABLE wallets ADD COLUMN updated_at TEXT')
+            c.execute('UPDATE wallets SET updated_at=CURRENT_TIMESTAMP WHERE updated_at IS NULL')
+
+def set_status(db_path,key,value):
+    with connect(db_path) as c: c.execute('INSERT INTO app_status(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP',(key,str(value)))
+def get_status(db_path):
+    with connect(db_path) as c: return {r['key']:r['value'] for r in c.execute('SELECT key,value FROM app_status')}
+def list_wallets(db_path,enabled_only=False):
+    with connect(db_path) as c: return [dict(r) for r in c.execute('SELECT * FROM wallets'+(' WHERE enabled=1' if enabled_only else '')+' ORDER BY added_at')]
+def save_wallet(db_path,address,label='',enabled=True,notes=''):
+    with connect(db_path) as c: c.execute("INSERT INTO wallets(address,label,enabled,notes) VALUES(?,?,?,?) ON CONFLICT(address) DO UPDATE SET label=excluded.label,enabled=excluded.enabled,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP",(address.strip().lower(),label,int(enabled),notes))
+def set_wallet_enabled(db_path,address,enabled):
+    with connect(db_path) as c: c.execute('UPDATE wallets SET enabled=?,updated_at=CURRENT_TIMESTAMP WHERE address=?',(int(enabled),address.lower()))
+def save_fill(db_path,address,dex,f):
+    def n(v):
+        try:return float(v) if v not in (None,'') else None
+        except (TypeError,ValueError):return None
+    with connect(db_path) as c:
+        cur=c.execute('INSERT OR IGNORE INTO fills(address,dex,coin,time_ms,tid,hash,oid,side,dir,px,sz,start_position,closed_pnl,fee,fee_token,crossed,raw_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(address.lower(),dex or '',str(f.get('coin','')),int(f.get('time',f.get('timestamp',0)) or 0),str(f.get('tid','')),str(f.get('hash','')),str(f.get('oid','')),f.get('side'),f.get('dir'),n(f.get('px')),n(f.get('sz')),n(f.get('startPosition')),n(f.get('closedPnl')),n(f.get('fee')),f.get('feeToken'),int(bool(f.get('crossed',False))),json.dumps(f,ensure_ascii=False)))
+        return cur.rowcount>0
+def save_snapshot(db_path,address,dex,state,time_ms):
+    def n(v):
+        try:return float(v) if v is not None else None
+        except (TypeError,ValueError):return None
+    ms=state.get('marginSummary') or {}
+    with connect(db_path) as c:
+        c.execute('INSERT INTO snapshots(address,dex,time_ms,account_value,total_ntl_pos,total_margin_used,withdrawable,raw_json) VALUES(?,?,?,?,?,?,?,?)',(address.lower(),dex or '',time_ms,n(ms.get('accountValue')),n(ms.get('totalNtlPos')),n(ms.get('totalMarginUsed')),n(state.get('withdrawable')),json.dumps(state,ensure_ascii=False)))
+        current=state.get('assetPositions',[]) or []
+        current_coins={str(x.get('position',x).get('coin','')) for x in current}
+        previous=c.execute('SELECT DISTINCT coin FROM positions WHERE address=? AND dex=?',(address.lower(),dex or '')).fetchall()
+        # Explicit zero rows prevent a disappeared position from looking open forever in the latest-position view.
+        for old in previous:
+            if old['coin'] not in current_coins:
+                c.execute('INSERT INTO positions(address,dex,coin,time_ms,szi,entry_px,position_value,margin_used,leverage_setting,leverage_type,liquidation_px,return_on_equity,raw_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(address.lower(),dex or '',old['coin'],time_ms,0,None,0,0,None,None,None,None,'{}'))
+        for ap in current:
+            p=ap.get('position',ap); lev=p.get('leverage') or {}
+            c.execute('INSERT INTO positions(address,dex,coin,time_ms,szi,entry_px,position_value,margin_used,leverage_setting,leverage_type,liquidation_px,return_on_equity,raw_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(address.lower(),dex or '',str(p.get('coin','')),time_ms,n(p.get('szi')),n(p.get('entryPx')),n(p.get('positionValue')),n(p.get('marginUsed')),n(lev.get('value')),lev.get('type'),n(p.get('liquidationPx')),n(p.get('returnOnEquity')),json.dumps(p,ensure_ascii=False)))
+def save_ledger(db_path,address,event):
+    d=event.get('delta',event); typ=str(d.get('type','unknown')); amt=d.get('usdc',d.get('amount',d.get('netWithdrawnUsd')))
+    try:amt=float(amt) if amt is not None else None
+    except (TypeError,ValueError):amt=None
+    with connect(db_path) as c: c.execute('INSERT OR IGNORE INTO ledger_updates(address,time_ms,hash,event_type,amount,raw_json) VALUES(?,?,?,?,?,?)',(address.lower(),int(event.get('time',0) or 0),str(event.get('hash','')),typ,amt,json.dumps(event,ensure_ascii=False)))
+def get_cursor(db_path,address,dex):
+    with connect(db_path) as c:
+        r=c.execute('SELECT * FROM cursors WHERE address=? AND dex=?',(address.lower(),dex or '')).fetchone()
+        return dict(r) if r else {'last_fill_time_ms':0,'last_ledger_poll_ms':0,'last_snapshot_ms':0}
+def update_cursor(db_path,address,dex,**values):
+    cur=get_cursor(db_path,address,dex); cur.update(values)
+    with connect(db_path) as c: c.execute('INSERT INTO cursors(address,dex,last_fill_time_ms,last_ledger_poll_ms,last_snapshot_ms) VALUES(?,?,?,?,?) ON CONFLICT(address,dex) DO UPDATE SET last_fill_time_ms=excluded.last_fill_time_ms,last_ledger_poll_ms=excluded.last_ledger_poll_ms,last_snapshot_ms=excluded.last_snapshot_ms',(address.lower(),dex or '',cur['last_fill_time_ms'],cur['last_ledger_poll_ms'],cur['last_snapshot_ms']))
+def rebuild_trade_cycles(db_path,address=None):
+    """Approximate position cycles from fill side, size and startPosition. Incomplete histories must be reviewed."""
+    with connect(db_path) as c:
+        q='SELECT DISTINCT address,dex,coin FROM fills'+(' WHERE address=?' if address else '')
+        groups=c.execute(q,(address.lower(),) if address else ()).fetchall()
+        for g in groups:
+            a,dex,coin=g['address'],g['dex'],g['coin']; rows=c.execute('SELECT * FROM fills WHERE address=? AND dex=? AND coin=? ORDER BY time_ms,id',(a,dex,coin)).fetchall()
+            c.execute('DELETE FROM trade_cycles WHERE address=? AND dex=? AND coin=?',(a,dex,coin)); cyc=None; pos=0.0
+            def finish(end):
+                nonlocal cyc
+                if cyc:
+                    c.execute('INSERT INTO trade_cycles(address,dex,coin,direction,start_time_ms,end_time_ms,avg_entry_px,exit_avg_px,opened_size,closed_size,realized_pnl,fees,status,fill_count,raw_note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(a,dex,coin,cyc['direction'],cyc['start'],end,cyc['en']/cyc['ed'] if cyc['ed'] else None,cyc['xn']/cyc['xd'] if cyc['xd'] else None,cyc['opened'],cyc['closed'],cyc['pnl'],cyc['fees'],'CLOSED' if end else 'OPEN',cyc['count'],cyc['note']))
+                    cyc=None
+            for r in rows:
+                terminal_fill=False
+                qty=abs(float(r['sz'] or 0)); px=float(r['px'] or 0); side=(r['side'] or '').upper(); delta=qty if side in ('B','BUY') else -qty if side in ('A','SELL') else 0
+                before=float(r['start_position']) if r['start_position'] is not None else pos; after=before+delta
+                if cyc and abs(before-pos)>1e-8:cyc['note']='position discontinuity; startPosition used'
+                if cyc is None and abs(before)>1e-10:
+                    cyc={'direction':'LONG' if before>0 else 'SHORT','start':int(r['time_ms']),'en':0.0,'ed':0.0,'xn':0.0,'xd':0.0,'opened':abs(before),'closed':0.0,'pnl':0.0,'fees':0.0,'count':0,'note':'incomplete: position existed before first observed fill'}
+                if abs(before)<1e-10 and abs(after)>1e-10:
+                    cyc={'direction':'LONG' if after>0 else 'SHORT','start':r['time_ms'],'en':px*abs(after),'ed':abs(after),'xn':0.,'xd':0.,'opened':abs(after),'closed':0.,'pnl':0.,'fees':0.,'count':0,'note':''}
+                elif abs(before)>1e-10 and abs(after)>1e-10 and before*after>0:
+                    if abs(after)>abs(before):
+                        add=abs(after)-abs(before)
+                        if cyc:cyc['en']+=px*add;cyc['ed']+=add;cyc['opened']+=add
+                    else:
+                        close=abs(before)-abs(after)
+                        if cyc:cyc['xn']+=px*close;cyc['xd']+=close;cyc['closed']+=close
+                elif abs(before)>1e-10 and (abs(after)<1e-10 or before*after<0):
+                    close=abs(before)
+                    if cyc:cyc['xn']+=px*close;cyc['xd']+=close;cyc['closed']+=close;cyc['pnl']+=float(r['closed_pnl'] or 0);cyc['fees']+=float(r['fee'] or 0);cyc['count']+=1
+                    finish(r['time_ms']); terminal_fill=True
+                    if abs(after)>1e-10:cyc={'direction':'LONG' if after>0 else 'SHORT','start':r['time_ms'],'en':px*abs(after),'ed':abs(after),'xn':0.,'xd':0.,'opened':abs(after),'closed':0.,'pnl':0.,'fees':0.,'count':0,'note':'reversal fill'}
+                if cyc and not terminal_fill:cyc['pnl']+=float(r['closed_pnl'] or 0);cyc['fees']+=float(r['fee'] or 0);cyc['count']+=1
+                pos=after
+            finish(None)
+        return len(groups)

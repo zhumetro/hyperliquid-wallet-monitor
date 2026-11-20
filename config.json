@@ -1,0 +1,12 @@
+{
+  "api_url": "https://api.hyperliquid.xyz/info",
+  "ws_url": "wss://api.hyperliquid.xyz/ws",
+  "poll_interval_seconds": 60,
+  "snapshot_interval_seconds": 300,
+  "ledger_interval_seconds": 600,
+  "initial_history_days": 30,
+  "request_timeout_seconds": 20,
+  "database_path": "data/monitor.db",
+  "wallets_csv": "wallets.csv",
+  "monitor_all_perp_dexes": true
+}

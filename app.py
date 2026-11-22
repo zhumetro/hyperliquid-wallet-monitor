@@ -45,6 +45,11 @@ def fills_frame(df):
     x=df.copy(); x["action"]=x.apply(classify,axis=1)
     x["side_label"]=x.side.map({"B":"买入","A":"卖出"}).fillna(x.side.astype(str))
     x["notional"]=pd.to_numeric(x.px,errors="coerce").fillna(0)*pd.to_numeric(x.sz,errors="coerce").fillna(0)
+    before=pd.to_numeric(x["start_position"],errors="coerce")
+    size=pd.to_numeric(x["sz"],errors="coerce").abs()
+    side=x["side"].astype(str).str.upper()
+    signed=size.where(side.isin(["B","BUY"]),-size.where(side.isin(["A","SELL"]),0))
+    x["end_position"]=before+signed
     x["time_label"]=pd.to_datetime(x.time_ms,unit="ms",utc=True).dt.strftime("%Y-%m-%d %H:%M:%S")
     x["wallet_label"]=x.apply(lambda r:r.get("label") or str(r.address)[:10]+"…",axis=1)
     return x
@@ -139,8 +144,8 @@ def live_page(address=None,selected_coin="全部合约"):
             else:df=df[df.action.str.contains("待核验|强平",regex=True)]
         m=st.columns(4);m[0].metric("成交笔数",len(df));m[1].metric("买入",int((df.side_label=="买入").sum()) if not df.empty else 0);m[2].metric("卖出",int((df.side_label=="卖出").sum()) if not df.empty else 0);m[3].metric("涉及钱包",df.address.nunique() if not df.empty else 0)
         if df.empty:st.info("当前筛选下没有成交记录。");return
-        v=df.rename(columns={"time_label":"成交时间 UTC","wallet_label":"钱包","address":"钱包地址","dex":"DEX","coin":"合约","action":"行为","side_label":"买卖方向","px":"成交价格","sz":"成交数量","notional":"名义价值 USD","closed_pnl":"已实现盈亏","fee":"手续费","start_position":"成交前仓位"})
-        cols=["成交时间 UTC","钱包","钱包地址","DEX","合约","行为","买卖方向","成交价格","成交数量","名义价值 USD","已实现盈亏","手续费","成交前仓位"]
+        v=df.rename(columns={"time_label":"成交时间 UTC","wallet_label":"钱包","address":"钱包地址","dex":"DEX","coin":"合约","action":"行为","side_label":"买卖方向","px":"成交价格","sz":"成交数量","notional":"名义价值 USD","closed_pnl":"已实现盈亏","fee":"手续费","start_position":"成交前仓位","end_position":"成交后仓位"})
+        cols=["成交时间 UTC","钱包","钱包地址","DEX","合约","行为","买卖方向","成交价格","成交数量","名义价值 USD","已实现盈亏","手续费","成交前仓位","成交后仓位"]
         st.dataframe(v[[x for x in cols if x in v.columns]],use_container_width=True,hide_index=True,height=480)
         with st.expander("查看原始成交数据"):
             opts={int(r.id):f"{r.time_label} · {r.wallet_label} · {r.coin} · {r.action}" for r in df.head(300).itertuples()}
@@ -236,10 +241,10 @@ def trade_page(address,selected_coin):
                     view=group.rename(columns={
                         "time_label":"成交时间 UTC","action":"操作","side_label":"买卖方向",
                         "px":"成交价格","sz":"成交数量","closed_pnl":"已实现盈亏 USD",
-                        "fee":"手续费","start_position":"成交前仓位"
+                        "fee":"手续费","start_position":"成交前仓位","end_position":"成交后仓位"
                     })
                     cols=["成交时间 UTC","操作","买卖方向","成交价格","成交数量",
-                          "已实现盈亏 USD","手续费","成交前仓位","oid"]
+                          "已实现盈亏 USD","手续费","成交前仓位","成交后仓位","oid"]
                     st.dataframe(view[[c for c in cols if c in view.columns]],
                         use_container_width=True,hide_index=True)
 

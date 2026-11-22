@@ -191,13 +191,59 @@ def trade_page(address,selected_coin):
         if detail.empty:
             st.info(empty_message)
             return
-        detail=fills_frame(detail)
-        detail["成交时间 UTC"]=detail["time_label"]
-        view=detail.rename(columns={"action":"操作","side_label":"买卖方向","px":"成交价格","sz":"成交数量",
-            "closed_pnl":"已实现盈亏 USD","fee":"手续费","start_position":"成交前仓位"})
-        cols=["成交时间 UTC","操作","买卖方向","成交价格","成交数量","已实现盈亏 USD","手续费","成交前仓位"]
-        st.dataframe(view[[c for c in cols if c in view.columns]],use_container_width=True,hide_index=True)
-
+        detail=fills_frame(detail).copy()
+        detail["oid_key"]=detail["oid"].apply(
+            lambda v: str(v) if pd.notna(v) and str(v).strip() else None
+        )
+        detail["order_key"]=detail.apply(
+            lambda r: "oid:"+r["oid_key"] if r["oid_key"] else "fill:"+str(r["id"]),
+            axis=1
+        )
+        summaries=[]
+        order_groups=[]
+        for order_key, group in detail.groupby("order_key",sort=False):
+            group=group.sort_values(["time_ms","id"])
+            sizes=pd.to_numeric(group["sz"],errors="coerce").fillna(0).abs()
+            prices=pd.to_numeric(group["px"],errors="coerce").fillna(0)
+            total_size=float(sizes.sum())
+            avg_price=float((prices*sizes).sum()/total_size) if total_size>0 else None
+            first=group.iloc[0]
+            side_values=group["side_label"].dropna().unique().tolist()
+            action_values=group["action"].dropna().unique().tolist()
+            side_label=side_values[0] if len(side_values)==1 else "混合"
+            action_label=action_values[0] if len(action_values)==1 else "多种操作"
+            oid_value=first.get("oid")
+            summaries.append({
+                "开始时间 UTC":first["time_label"],
+                "操作":action_label,
+                "买卖方向":side_label,
+                "订单 ID":str(oid_value) if pd.notna(oid_value) else "—",
+                "成交均价":avg_price,
+                "成交总数量":total_size,
+                "已实现盈亏 USD":pd.to_numeric(group["closed_pnl"],errors="coerce").fillna(0).sum(),
+                "手续费":pd.to_numeric(group["fee"],errors="coerce").fillna(0).sum(),
+                "逐笔数量":len(group)
+            })
+            order_groups.append((order_key,group,first,side_label,avg_price,total_size))
+        st.dataframe(pd.DataFrame(summaries),use_container_width=True,hide_index=True)
+        st.caption("合并口径：同一订单 ID 的部分成交合并；时间为首笔成交时间，价格为按成交数量加权的均价。")
+        for index,(order_key,group,first,side_label,avg_price,total_size) in enumerate(order_groups):
+            avg_text=f"{avg_price:,.8g}" if avg_price is not None else "—"
+            oid_value=first.get("oid")
+            oid_text=str(oid_value) if pd.notna(oid_value) else "无订单 ID（单笔记录）"
+            with st.expander(
+                f"逐笔明细 · {first['time_label']} · {side_label} · 均价 {avg_text} · 数量 {total_size:,.8g} · {len(group)} 笔 · {oid_text}",
+                expanded=False
+            ):
+                view=group.rename(columns={
+                    "time_label":"成交时间 UTC","action":"操作","side_label":"买卖方向",
+                    "px":"成交价格","sz":"成交数量","closed_pnl":"已实现盈亏 USD",
+                    "fee":"手续费","start_position":"成交前仓位"
+                })
+                cols=["成交时间 UTC","操作","买卖方向","成交价格","成交数量",
+                      "已实现盈亏 USD","手续费","成交前仓位","oid"]
+                st.dataframe(view[[c for c in cols if c in view.columns]],
+                    use_container_width=True,hide_index=True)
     current_tab,closed_tab=st.tabs(["当前持仓","已平仓"])
     with current_tab:
         st.markdown("#### 当前仍在持有的合约")
@@ -222,9 +268,13 @@ def trade_page(address,selected_coin):
                         incomplete="历史仓位接续" in str(cycle.raw_note or "")
                         time_label="首次观测时间" if incomplete else "开始时间"
                         avg_label="未知（历史仓位接续）" if pd.isna(cycle.avg_entry_px) else f"{float(cycle.avg_entry_px):,.8g}"
-                        st.markdown(f"**本次持仓周期合并记录**")
-                        st.write(f"{time_label}：{fmt(cycle.start_time_ms)}　｜　周期开仓均价：{avg_label}　｜　监控期间新增：{float(cycle.opened_size or 0):,.8g}　｜　成交：{int(cycle.fill_count or 0)} 笔")
-                        if cycle.raw_note:st.caption(str(cycle.raw_note))
+                        st.markdown("**本次持仓周期合并记录**")
+                        current_avg=f"{float(p.entry_px):,.8g}" if pd.notna(p.entry_px) else "—"
+                        st.write(f"{time_label}：{fmt(cycle.start_time_ms)}　｜　当前持仓均价：{current_avg}　｜　当前持仓数量：{float(p.szi):,.8g}")
+                        if incomplete:
+                            st.caption("该仓位在首次采集时已经存在；真实开仓时间和初始开仓均价未知。上方均价来自最新账户持仓快照。")
+                        elif cycle.raw_note:
+                            st.caption(str(cycle.raw_note))
                         fills=q("""SELECT * FROM fills WHERE address=? AND dex=? AND coin=? AND time_ms>=?
                             ORDER BY time_ms,id""",(address,dex,p.coin,int(cycle.start_time_ms)))
                         with st.expander(f"展开逐笔成交明细（{len(fills)} 笔）",expanded=False):

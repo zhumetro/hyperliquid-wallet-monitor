@@ -212,6 +212,9 @@ def trade_page(address,selected_coin):
             total_size=float(sizes.sum())
             avg_price=float((prices*sizes).sum()/total_size) if total_size>0 else None
             first=group.iloc[0]
+            last=group.iloc[-1]
+            merged_before=pd.to_numeric(pd.Series([first.get("start_position")]),errors="coerce").iloc[0]
+            merged_after=pd.to_numeric(pd.Series([last.get("end_position")]),errors="coerce").iloc[0]
             side_values=group["side_label"].dropna().unique().tolist()
             action_values=group["action"].dropna().unique().tolist()
             side_label=side_values[0] if len(side_values)==1 else "混合"
@@ -230,6 +233,8 @@ def trade_page(address,selected_coin):
                     "买卖方向":side_label,
                     "成交均价":avg_price,
                     "成交总数量":total_size,
+                    "成交前仓位":merged_before,
+                    "成交后仓位":merged_after,
                     "已实现盈亏 USD":pd.to_numeric(group["closed_pnl"],errors="coerce").fillna(0).sum(),
                     "手续费":pd.to_numeric(group["fee"],errors="coerce").fillna(0).sum(),
                     "逐笔数量":len(group)

@@ -219,39 +219,36 @@ def trade_page(address,selected_coin):
             action_values=group["action"].dropna().unique().tolist()
             side_label=side_values[0] if len(side_values)==1 else "混合"
             action_label=action_values[0] if len(action_values)==1 else "多种操作"
-            order_groups.append((order_key,group,first,side_label,action_label,avg_price,total_size))
+            order_groups.append((order_key,group,first,side_label,action_label,avg_price,total_size,merged_before,merged_after))
         st.caption("合并口径：同一订单 ID 的部分成交合并；时间为首笔成交时间，价格为按成交数量加权的均价。")
-        for order_key,group,first,side_label,action_label,avg_price,total_size in order_groups:
+        for order_key,group,first,side_label,action_label,avg_price,total_size,merged_before,merged_after in order_groups:
             avg_text=f"{avg_price:,.8g}" if avg_price is not None else "—"
             oid_value=first.get("oid")
             oid_text=str(oid_value) if pd.notna(oid_value) else "无订单 ID"
-            left,right=st.columns([6,2],vertical_alignment="center")
-            with left:
-                summary=pd.DataFrame([{
-                    "开始时间 UTC":first["time_label"],
-                    "操作":action_label,
-                    "买卖方向":side_label,
-                    "成交均价":avg_price,
-                    "成交总数量":total_size,
-                    "成交前仓位":merged_before,
-                    "成交后仓位":merged_after,
-                    "已实现盈亏 USD":pd.to_numeric(group["closed_pnl"],errors="coerce").fillna(0).sum(),
-                    "手续费":pd.to_numeric(group["fee"],errors="coerce").fillna(0).sum(),
-                    "逐笔数量":len(group)
-                }])
-                st.dataframe(summary,use_container_width=True,hide_index=True)
-            with right:
-                with st.expander(f"逐笔明细（{len(group)} 笔）",expanded=False):
-                    st.caption(f"订单 ID：{oid_text}")
-                    view=group.rename(columns={
-                        "time_label":"成交时间 UTC","action":"操作","side_label":"买卖方向",
-                        "px":"成交价格","sz":"成交数量","closed_pnl":"已实现盈亏 USD",
-                        "fee":"手续费","start_position":"成交前仓位","end_position":"成交后仓位"
-                    })
-                    cols=["成交时间 UTC","操作","买卖方向","成交价格","成交数量",
-                          "已实现盈亏 USD","手续费","成交前仓位","成交后仓位","oid"]
-                    st.dataframe(view[[c for c in cols if c in view.columns]],
-                        use_container_width=True,hide_index=True)
+            summary=pd.DataFrame([{
+                "开始时间 UTC":first["time_label"],
+                "操作":action_label,
+                "买卖方向":side_label,
+                "成交均价":avg_price,
+                "成交总数量":total_size,
+                "成交前仓位":merged_before,
+                "成交后仓位":merged_after,
+                "已实现盈亏 USD":pd.to_numeric(group["closed_pnl"],errors="coerce").fillna(0).sum(),
+                "手续费":pd.to_numeric(group["fee"],errors="coerce").fillna(0).sum(),
+                "逐笔数量":len(group)
+            }])
+            st.dataframe(summary,use_container_width=True,hide_index=True)
+            with st.expander(f"逐笔明细（{len(group)} 笔）",expanded=False):
+                st.caption(f"订单 ID：{oid_text}")
+                view=group.rename(columns={
+                    "time_label":"成交时间 UTC","action":"操作","side_label":"买卖方向",
+                    "px":"成交价格","sz":"成交数量","closed_pnl":"已实现盈亏 USD",
+                    "fee":"手续费","start_position":"成交前仓位","end_position":"成交后仓位"
+                })
+                cols=["成交时间 UTC","操作","买卖方向","成交价格","成交数量",
+                      "已实现盈亏 USD","手续费","成交前仓位","成交后仓位","oid"]
+                st.dataframe(view[[c for c in cols if c in view.columns]],
+                    use_container_width=True,hide_index=True)
 
     current_tab,closed_tab=st.tabs(["当前持仓","已平仓"])
     with current_tab:

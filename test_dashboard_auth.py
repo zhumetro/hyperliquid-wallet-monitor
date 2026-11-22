@@ -53,7 +53,7 @@ class DashboardAccessTests(unittest.TestCase):
         page.button[0].click().run()
         self.assertEqual(len(page.exception), 0)
         self.assertTrue((self.root / "data" / "monitor.db").exists())
-        self.assertEqual(page.sidebar.radio[0].value, "钱包管理")
+        self.assertEqual(page.sidebar.radio[0].value, "全局总览")
         for name in page.sidebar.radio[0].options:
             page.sidebar.radio[0].set_value(name).run()
             self.assertEqual(len(page.exception), 0, name)

@@ -76,40 +76,61 @@ def update_cursor(db_path,address,dex,**values):
     cur=get_cursor(db_path,address,dex); cur.update(values)
     with connect(db_path) as c: c.execute('INSERT INTO cursors(address,dex,last_fill_time_ms,last_ledger_poll_ms,last_snapshot_ms) VALUES(?,?,?,?,?) ON CONFLICT(address,dex) DO UPDATE SET last_fill_time_ms=excluded.last_fill_time_ms,last_ledger_poll_ms=excluded.last_ledger_poll_ms,last_snapshot_ms=excluded.last_snapshot_ms',(address.lower(),dex or '',cur['last_fill_time_ms'],cur['last_ledger_poll_ms'],cur['last_snapshot_ms']))
 def rebuild_trade_cycles(db_path,address=None):
-    """Approximate position cycles from fill side, size and startPosition. Incomplete histories must be reviewed."""
+    """Rebuild position cycles. A non-zero first startPosition is a history continuation, not a known opening."""
     with connect(db_path) as c:
         q='SELECT DISTINCT address,dex,coin FROM fills'+(' WHERE address=?' if address else '')
         groups=c.execute(q,(address.lower(),) if address else ()).fetchall()
         for g in groups:
-            a,dex,coin=g['address'],g['dex'],g['coin']; rows=c.execute('SELECT * FROM fills WHERE address=? AND dex=? AND coin=? ORDER BY time_ms,id',(a,dex,coin)).fetchall()
-            c.execute('DELETE FROM trade_cycles WHERE address=? AND dex=? AND coin=?',(a,dex,coin)); cyc=None; pos=0.0
+            a,dex,coin=g['address'],g['dex'],g['coin']
+            rows=c.execute('SELECT * FROM fills WHERE address=? AND dex=? AND coin=? ORDER BY time_ms,id',(a,dex,coin)).fetchall()
+            c.execute('DELETE FROM trade_cycles WHERE address=? AND dex=? AND coin=?',(a,dex,coin))
+            cyc=None; pos=0.0
             def finish(end):
                 nonlocal cyc
                 if cyc:
-                    c.execute('INSERT INTO trade_cycles(address,dex,coin,direction,start_time_ms,end_time_ms,avg_entry_px,exit_avg_px,opened_size,closed_size,realized_pnl,fees,status,fill_count,raw_note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(a,dex,coin,cyc['direction'],cyc['start'],end,cyc['en']/cyc['ed'] if cyc['ed'] else None,cyc['xn']/cyc['xd'] if cyc['xd'] else None,cyc['opened'],cyc['closed'],cyc['pnl'],cyc['fees'],'CLOSED' if end else 'OPEN',cyc['count'],cyc['note']))
+                    avg_entry=None if cyc['incomplete'] else (cyc['en']/cyc['ed'] if cyc['ed'] else None)
+                    note=cyc['note']
+                    c.execute('INSERT INTO trade_cycles(address,dex,coin,direction,start_time_ms,end_time_ms,avg_entry_px,exit_avg_px,opened_size,closed_size,realized_pnl,fees,status,fill_count,raw_note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        (a,dex,coin,cyc['direction'],cyc['start'],end,avg_entry,cyc['xn']/cyc['xd'] if cyc['xd'] else None,
+                         cyc['opened'],cyc['closed'],cyc['pnl'],cyc['fees'],'CLOSED' if end else 'OPEN',cyc['count'],note))
                     cyc=None
+            def new_cycle(direction,start,entry_px=None,entry_qty=0.0,note='',incomplete=False):
+                return {'direction':direction,'start':int(start),'en':(float(entry_px or 0)*entry_qty if not incomplete else 0.0),
+                    'ed':(entry_qty if not incomplete else 0.0),'xn':0.0,'xd':0.0,'opened':entry_qty if not incomplete else 0.0,
+                    'closed':0.0,'pnl':0.0,'fees':0.0,'count':0,'note':note,'incomplete':incomplete}
             for r in rows:
                 terminal_fill=False
-                qty=abs(float(r['sz'] or 0)); px=float(r['px'] or 0); side=(r['side'] or '').upper(); delta=qty if side in ('B','BUY') else -qty if side in ('A','SELL') else 0
-                before=float(r['start_position']) if r['start_position'] is not None else pos; after=before+delta
-                if cyc and abs(before-pos)>1e-8:cyc['note']='position discontinuity; startPosition used'
+                qty=abs(float(r['sz'] or 0)); px=float(r['px'] or 0); side=(r['side'] or '').upper()
+                delta=qty if side in ('B','BUY') else -qty if side in ('A','SELL') else 0.0
+                before=float(r['start_position']) if r['start_position'] is not None else pos
+                after=before+delta
+                if cyc and abs(before-pos)>1e-8:
+                    cyc['note']=(cyc['note']+'；' if cyc['note'] else '')+'仓位断点：本笔按 startPosition 继续计算'
                 if cyc is None and abs(before)>1e-10:
-                    cyc={'direction':'LONG' if before>0 else 'SHORT','start':int(r['time_ms']),'en':0.0,'ed':0.0,'xn':0.0,'xd':0.0,'opened':abs(before),'closed':0.0,'pnl':0.0,'fees':0.0,'count':0,'note':'incomplete: position existed before first observed fill'}
+                    cyc=new_cycle('LONG' if before>0 else 'SHORT',r['time_ms'],
+                        note='历史仓位接续：监控开始前已存在仓位；真实开仓时间和初始开仓均价未知。此处时间仅代表首次观测到该仓位变化。',
+                        incomplete=True)
                 if abs(before)<1e-10 and abs(after)>1e-10:
-                    cyc={'direction':'LONG' if after>0 else 'SHORT','start':r['time_ms'],'en':px*abs(after),'ed':abs(after),'xn':0.,'xd':0.,'opened':abs(after),'closed':0.,'pnl':0.,'fees':0.,'count':0,'note':''}
+                    cyc=new_cycle('LONG' if after>0 else 'SHORT',r['time_ms'],px,abs(after))
                 elif abs(before)>1e-10 and abs(after)>1e-10 and before*after>0:
                     if abs(after)>abs(before):
                         add=abs(after)-abs(before)
-                        if cyc:cyc['en']+=px*add;cyc['ed']+=add;cyc['opened']+=add
+                        if cyc:
+                            cyc['en']+=px*add;cyc['ed']+=add;cyc['opened']+=add
                     else:
                         close=abs(before)-abs(after)
-                        if cyc:cyc['xn']+=px*close;cyc['xd']+=close;cyc['closed']+=close
+                        if cyc:
+                            cyc['xn']+=px*close;cyc['xd']+=close;cyc['closed']+=close
                 elif abs(before)>1e-10 and (abs(after)<1e-10 or before*after<0):
                     close=abs(before)
-                    if cyc:cyc['xn']+=px*close;cyc['xd']+=close;cyc['closed']+=close;cyc['pnl']+=float(r['closed_pnl'] or 0);cyc['fees']+=float(r['fee'] or 0);cyc['count']+=1
-                    finish(r['time_ms']); terminal_fill=True
-                    if abs(after)>1e-10:cyc={'direction':'LONG' if after>0 else 'SHORT','start':r['time_ms'],'en':px*abs(after),'ed':abs(after),'xn':0.,'xd':0.,'opened':abs(after),'closed':0.,'pnl':0.,'fees':0.,'count':0,'note':'reversal fill'}
-                if cyc and not terminal_fill:cyc['pnl']+=float(r['closed_pnl'] or 0);cyc['fees']+=float(r['fee'] or 0);cyc['count']+=1
+                    if cyc:
+                        cyc['xn']+=px*close;cyc['xd']+=close;cyc['closed']+=close
+                        cyc['pnl']+=float(r['closed_pnl'] or 0);cyc['fees']+=float(r['fee'] or 0);cyc['count']+=1
+                    finish(r['time_ms']);terminal_fill=True
+                    if abs(after)>1e-10:
+                        cyc=new_cycle('LONG' if after>0 else 'SHORT',r['time_ms'],px,abs(after),'反手成交：该周期从本笔成交中反向开仓')
+                if cyc and not terminal_fill:
+                    cyc['pnl']+=float(r['closed_pnl'] or 0);cyc['fees']+=float(r['fee'] or 0);cyc['count']+=1
                 pos=after
             finish(None)
         return len(groups)

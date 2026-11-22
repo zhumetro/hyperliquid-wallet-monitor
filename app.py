@@ -174,7 +174,7 @@ def analysis_page(address,selected_coin):
 
 def trade_page(address,selected_coin):
     st.subheader("持仓与交易")
-    st.caption("按「交易周期」组织记录：一次开仓到仓位完全归零为一个周期；加仓、减仓均归入该周期。")
+    st.caption("按完整交易周期合并展示：一次开仓至仓位完全归零为一组；组内加仓、减仓等成交收纳在下拉明细中。")
     pos=q("""SELECT p.* FROM positions p
         WHERE p.address=? AND p.id IN (
             SELECT MAX(id) FROM positions WHERE address=? GROUP BY dex,coin
@@ -186,6 +186,18 @@ def trade_page(address,selected_coin):
     if selected_coin!="全部合约" and not cyc.empty:cyc=cyc[cyc.coin==selected_coin]
     if not cyc.empty:
         cyc["net"]=pd.to_numeric(cyc.realized_pnl,errors="coerce").fillna(0)-pd.to_numeric(cyc.fees,errors="coerce").fillna(0)
+
+    def show_fill_details(detail,empty_message):
+        if detail.empty:
+            st.info(empty_message)
+            return
+        detail=fills_frame(detail)
+        detail["成交时间 UTC"]=detail["time_label"]
+        view=detail.rename(columns={"action":"操作","side_label":"买卖方向","px":"成交价格","sz":"成交数量",
+            "closed_pnl":"已实现盈亏 USD","fee":"手续费","start_position":"成交前仓位"})
+        cols=["成交时间 UTC","操作","买卖方向","成交价格","成交数量","已实现盈亏 USD","手续费","成交前仓位"]
+        st.dataframe(view[[c for c in cols if c in view.columns]],use_container_width=True,hide_index=True)
+
     current_tab,closed_tab=st.tabs(["当前持仓","已平仓"])
     with current_tab:
         st.markdown("#### 当前仍在持有的合约")
@@ -196,29 +208,27 @@ def trade_page(address,selected_coin):
                 direction="多头" if float(p.szi)>0 else "空头"
                 dex=str(p.dex or "")
                 candidates=cyc[(cyc.dex.fillna("")==dex)&(cyc.coin==p.coin)&(cyc.status!="CLOSED")] if not cyc.empty else pd.DataFrame()
-                title=f"{p.coin} · {direction} · 数量 {float(p.szi):,.8g}"
-                with st.expander(title,expanded=True):
+                with st.expander(f"{p.coin} · {direction} · 当前数量 {float(p.szi):,.8g}",expanded=True):
                     m=st.columns(4)
-                    m[0].metric("持仓数量",f"{float(p.szi):,.8g}")
-                    m[1].metric("开仓均价",f"{float(p.entry_px):,.8g}" if pd.notna(p.entry_px) else "—")
+                    m[0].metric("当前持仓数量",f"{float(p.szi):,.8g}")
+                    m[1].metric("当前持仓均价",f"{float(p.entry_px):,.8g}" if pd.notna(p.entry_px) else "—")
                     m[2].metric("名义价值 USD",f"{float(p.position_value):,.2f}" if pd.notna(p.position_value) else "—")
                     m[3].metric("ROE",f"{float(p.return_on_equity)*100:.2f}%" if pd.notna(p.return_on_equity) else "—")
                     st.caption(f"DEX：{dex or '默认 Perp'} · 最新持仓快照：{fmt(p.time_ms)}")
                     if candidates.empty:
                         st.warning("最新快照显示该合约仍有持仓，但没有匹配到 OPEN 交易周期。可能是监控开始前已有仓位、成交历史不完整或周期重建存在断点。")
                     else:
-                        for _,cycle in candidates.sort_values("start_time_ms",ascending=False).head(1).iterrows():
-                            st.markdown(f"**本次持仓周期** · 开始于 {fmt(cycle.start_time_ms)} · 累计开仓 {float(cycle.opened_size or 0):,.8g}")
-                            if cycle.raw_note:st.caption("重建备注："+str(cycle.raw_note))
-                            fills=q("""SELECT * FROM fills WHERE address=? AND dex=? AND coin=? AND time_ms>=?
-                                ORDER BY time_ms,id""",(address,dex,p.coin,int(cycle.start_time_ms)))
-                            detail=fills_frame(fills)
-                            if detail.empty:st.info("该周期暂时没有可展示的逐笔成交。")
-                            else:
-                                detail["成交时间 UTC"]=detail["time_label"]
-                                view=detail.rename(columns={"action":"操作","side_label":"买卖方向","px":"成交价格","sz":"成交数量","closed_pnl":"已实现盈亏 USD","fee":"手续费","start_position":"成交前仓位"})
-                                cols=["成交时间 UTC","操作","买卖方向","成交价格","成交数量","已实现盈亏 USD","手续费","成交前仓位"]
-                                st.dataframe(view[[c for c in cols if c in view.columns]],use_container_width=True,hide_index=True)
+                        cycle=candidates.sort_values("start_time_ms",ascending=False).iloc[0]
+                        incomplete="历史仓位接续" in str(cycle.raw_note or "")
+                        time_label="首次观测时间" if incomplete else "开始时间"
+                        avg_label="未知（历史仓位接续）" if pd.isna(cycle.avg_entry_px) else f"{float(cycle.avg_entry_px):,.8g}"
+                        st.markdown(f"**本次持仓周期合并记录**")
+                        st.write(f"{time_label}：{fmt(cycle.start_time_ms)}　｜　周期开仓均价：{avg_label}　｜　监控期间新增：{float(cycle.opened_size or 0):,.8g}　｜　成交：{int(cycle.fill_count or 0)} 笔")
+                        if cycle.raw_note:st.caption(str(cycle.raw_note))
+                        fills=q("""SELECT * FROM fills WHERE address=? AND dex=? AND coin=? AND time_ms>=?
+                            ORDER BY time_ms,id""",(address,dex,p.coin,int(cycle.start_time_ms)))
+                        with st.expander(f"展开逐笔成交明细（{len(fills)} 笔）",expanded=False):
+                            show_fill_details(fills,"该周期暂时没有可展示的逐笔成交。")
     with closed_tab:
         st.markdown("#### 已经完全结束的交易周期")
         closed=cyc[cyc.status=="CLOSED"].copy() if not cyc.empty else pd.DataFrame()
@@ -226,33 +236,31 @@ def trade_page(address,selected_coin):
             st.info("当前钱包/合约还没有已平仓交易周期。")
         else:
             closed=closed.sort_values(["end_time_ms","id"],ascending=[False,False])
-            st.caption(f"共 {len(closed)} 个已平仓周期。每个周期可展开查看开仓、加仓、减仓和平仓的逐笔成交。")
+            st.caption(f"共 {len(closed)} 个已平仓周期。每个合并记录代表一次从开仓到仓位归零的完整过程。")
             for _,cycle in closed.iterrows():
                 net=float(cycle.net or 0)
                 status_label="盈利" if net>0 else "亏损" if net<0 else "持平"
-                title=f"{cycle.coin} · {'多头' if cycle.direction=='LONG' else '空头'} · {status_label} · 净盈亏 USD {net:,.2f} · {fmt(cycle.start_time_ms)}"
+                incomplete="历史仓位接续" in str(cycle.raw_note or "")
+                time_label="首次观测时间" if incomplete else "开始时间"
+                avg_label="未知（历史仓位接续）" if pd.isna(cycle.avg_entry_px) else f"{float(cycle.avg_entry_px):,.8g}"
+                title=f"{cycle.coin} · {'多头' if cycle.direction=='LONG' else '空头'} · {time_label} {fmt(cycle.start_time_ms)} · 均价 {avg_label} · {status_label} · 净盈亏 USD {net:,.2f}"
                 with st.expander(title,expanded=False):
                     m=st.columns(4)
-                    m[0].metric("开仓均价",f"{float(cycle.avg_entry_px):,.8g}" if pd.notna(cycle.avg_entry_px) else "—")
+                    m[0].metric("周期开仓均价",avg_label)
                     m[1].metric("平仓均价",f"{float(cycle.exit_avg_px):,.8g}" if pd.notna(cycle.exit_avg_px) else "—")
                     m[2].metric("已实现盈亏",f"USD {float(cycle.realized_pnl or 0):,.2f}")
                     m[3].metric("净盈亏（未扣资金费）",f"USD {net:,.2f}")
-                    st.caption(f"DEX：{cycle.dex or '默认 Perp'} · 开始：{fmt(cycle.start_time_ms)} · 结束：{fmt(cycle.end_time_ms)} · 成交条数：{int(cycle.fill_count or 0)}")
-                    if cycle.raw_note:st.warning("重建备注："+str(cycle.raw_note))
+                    st.caption(f"DEX：{cycle.dex or '默认 Perp'} · {time_label}：{fmt(cycle.start_time_ms)} · 结束：{fmt(cycle.end_time_ms)} · 成交条数：{int(cycle.fill_count or 0)}")
+                    if cycle.raw_note:st.caption(str(cycle.raw_note))
                     params=[address,str(cycle.dex or ""),str(cycle.coin),int(cycle.start_time_ms)]
                     sql="SELECT * FROM fills WHERE address=? AND dex=? AND coin=? AND time_ms>=?"
                     if pd.notna(cycle.end_time_ms):
                         sql+=" AND time_ms<=?";params.append(int(cycle.end_time_ms))
                     sql+=" ORDER BY time_ms,id"
-                    detail=fills_frame(q(sql,params))
-                    if detail.empty:
-                        st.warning("数据库中没有找到该周期对应的逐笔成交，无法展示完整流水。")
-                    else:
-                        detail["成交时间 UTC"]=detail["time_label"]
-                        view=detail.rename(columns={"action":"操作","side_label":"买卖方向","px":"成交价格","sz":"成交数量","closed_pnl":"已实现盈亏 USD","fee":"手续费","start_position":"成交前仓位"})
-                        cols=["成交时间 UTC","操作","买卖方向","成交价格","成交数量","已实现盈亏 USD","手续费","成交前仓位"]
-                        st.dataframe(view[[c for c in cols if c in view.columns]],use_container_width=True,hide_index=True)
-            st.caption("说明：逐笔成交按钱包、DEX、合约及周期起止时间归集。若同一毫秒发生反手或多笔成交，边界记录可能需要结合原始成交 JSON 核验。周期净盈亏暂未分摊资金费。")
+                    detail=q(sql,params)
+                    with st.expander(f"展开逐笔成交明细（{len(detail)} 笔）",expanded=False):
+                        show_fill_details(detail,"数据库中没有找到该周期对应的逐笔成交，无法展示完整流水。")
+            st.caption("说明：每个合并记录按一次完整持仓周期组织；历史仓位接续不会虚构真实开仓时间和初始开仓均价。周期净盈亏暂未分摊资金费。")
 
 def risk_page(address,selected_coin):
     st.subheader("风险分析");sn=q("SELECT * FROM snapshots WHERE address=? ORDER BY time_ms",(address,))

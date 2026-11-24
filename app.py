@@ -414,7 +414,7 @@ def dingtalk_page():
         if st.button("发送测试消息",disabled=not configured):
             current=get_dingtalk_settings(DB_PATH)
             try:
-                send_markdown(current["webhook"],current.get("secret",""),"Hyperliquid 机器人测试","### 钉钉通知测试成功\\n你的 Hyperliquid 钱包监控系统已连接钉钉。")
+                send_markdown(current["webhook"],current.get("secret",""),"Hyperliquid 机器人测试","### 钉钉通知测试成功\n你的 Hyperliquid 钱包监控系统已连接钉钉。")
                 st.success("测试消息已发送，请检查钉钉群。")
             except Exception as e:st.error("发送失败："+str(e))
     with c2:

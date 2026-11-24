@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -39,7 +40,7 @@ class DingTalkMessageTests(unittest.TestCase):
             "startPosition": "2",
             "sz": "0.5",
             "px": "35.2",
-            "time": 1790000000000,
+            "time": int(time.time() * 1000),
             "address": "0x" + "1" * 40,
             "wallet_label": "重点钱包",
             "dex": "xyz",

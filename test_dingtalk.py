@@ -33,6 +33,18 @@ class DingTalkMessageTests(unittest.TestCase):
         self.assertEqual(query["sign"][0], expected)
         self.assertEqual(query["access_token"][0], "abc")
 
+    def test_missing_start_position_is_not_guessed(self):
+        title, message = fill_markdown({
+            "coin": "BTC",
+            "side": "B",
+            "sz": "0.1",
+            "px": "90000",
+            "time": int(time.time() * 1000),
+        })
+        self.assertIn("仓位变化待核验", title)
+        self.assertIn("成交前仓位：未知", message)
+        self.assertIn("成交后仓位：未知", message)
+
     def test_fill_message_distinguishes_sell_from_position_action(self):
         title, message = fill_markdown({
             "coin": "xyz:SOXL",

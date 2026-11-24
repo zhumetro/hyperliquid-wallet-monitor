@@ -5,7 +5,8 @@ from datetime import datetime,timezone
 from pathlib import Path
 from typing import Any
 import requests,websocket
-from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,rebuild_trade_cycles
+from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification
+from dingtalk import fill_markdown,send_markdown
 ROOT=Path(__file__).resolve().parent
 CFG=json.loads((ROOT/'config.json').read_text(encoding='utf-8'))
 DB_PATH=str(ROOT/CFG.get('database_path','data/monitor.db')); API_URL=CFG.get('api_url','https://api.hyperliquid.xyz/info'); WS_URL=CFG.get('ws_url','wss://api.hyperliquid.xyz/ws')
@@ -53,8 +54,41 @@ def persist_fills(address,fills):
     inserted=0; max_time=0
     for f in fills:
         coin=str(f.get('coin','')); dex=coin.split(':',1)[0] if ':' in coin else ''
-        inserted+=int(save_fill(DB_PATH,address,dex,f)); max_time=max(max_time,int(f.get('time',0) or 0))
+        inserted+=int(save_fill(DB_PATH,address,dex,f,notify=True)); max_time=max(max_time,int(f.get('time',0) or 0))
     return len(fills),inserted,max_time
+class DingTalkNotificationWorker(threading.Thread):
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.stop_event=threading.Event()
+    def stop(self):
+        self.stop_event.set()
+    def run(self):
+        while not self.stop_event.is_set():
+            job=None
+            try:
+                settings=get_dingtalk_settings(DB_PATH)
+                webhook=settings.get('webhook','')
+                secret=settings.get('secret','')
+                job=next_notification(DB_PATH) if webhook else None
+                if not job:
+                    self.stop_event.wait(2)
+                    continue
+                payload=json.loads(job['payload'])
+                title,markdown=fill_markdown(payload)
+                send_markdown(webhook,secret,title,markdown)
+                finish_notification(DB_PATH,job['id'])
+                set_status(DB_PATH,'dingtalk_last_success_utc',datetime.now(timezone.utc).isoformat())
+                set_status(DB_PATH,'dingtalk_last_error','')
+            except Exception as e:
+                log.warning('DingTalk notification failed: %s',e)
+                try:
+                    if job:
+                        finish_notification(DB_PATH,job['id'],str(e))
+                    set_status(DB_PATH,'dingtalk_last_error',str(e))
+                except Exception:
+                    log.exception('Could not update DingTalk notification status')
+                self.stop_event.wait(5)
+
 class UserFillsSocket(threading.Thread):
     def __init__(self):super().__init__(daemon=True);self.stop_event=threading.Event();self.ws=None
     def stop(self):
@@ -94,7 +128,7 @@ class UserFillsSocket(threading.Thread):
                 self.ws=None
             self.stop_event.wait(3)
 def run():
-    (ROOT/'logs').mkdir(exist_ok=True);init_db(DB_PATH);seed_csv_once();client=Client();ws=UserFillsSocket();ws.start()
+    (ROOT/'logs').mkdir(exist_ok=True);init_db(DB_PATH);seed_csv_once();client=Client();notifier=DingTalkNotificationWorker();notifier.start();ws=UserFillsSocket();ws.start()
     lookback=int(CFG.get('initial_history_days',30))*86400000;poll=int(CFG.get('poll_interval_seconds',60))*1000;snap_iv=int(CFG.get('snapshot_interval_seconds',300))*1000;ledger_iv=int(CFG.get('ledger_interval_seconds',600))*1000
     try:
         while True:
@@ -120,5 +154,5 @@ def run():
             except Exception as e:log.exception('Collection cycle failed');set_status(DB_PATH,'last_error',str(e))
             time.sleep(max(2,poll/1000-(time.time()-started)))
     except KeyboardInterrupt:log.info('Stopped')
-    finally:ws.stop();set_status(DB_PATH,'collector_status','Stopped')
+    finally:ws.stop();notifier.stop();set_status(DB_PATH,'collector_status','Stopped')
 if __name__=='__main__':run()

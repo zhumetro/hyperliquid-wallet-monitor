@@ -5,7 +5,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 from auth import ensure_authenticated, require_login
-from db import connect, get_status, init_db, list_wallets, save_wallet, set_wallet_enabled
+from db import connect, get_status, init_db, list_wallets, save_wallet, set_wallet_enabled, set_wallet_notify, get_dingtalk_settings, set_dingtalk_setting
+from dingtalk import send_markdown
 
 ROOT=Path(__file__).resolve().parent
 CFG=json.loads((ROOT/"config.json").read_text(encoding="utf-8"))
@@ -62,7 +63,7 @@ if wallets:
     wallet=next(w for w in wallets if w["address"]==chosen)
 else: wallet=None
 st.sidebar.divider()
-page=st.sidebar.radio("工作区",["全局总览","全部实时成交","钱包管理","持仓与交易","钱包概览","实时交易","交易分析","风险分析","账户与数据","系统状态"],key="v22_page")
+page=st.sidebar.radio("工作区",["全局总览","全部实时成交","钱包管理","钉钉通知","持仓与交易","钱包概览","实时交易","交易分析","风险分析","账户与数据","系统状态"],key="v22_page")
 coin="全部合约"
 if wallet:
     cdf=q("SELECT DISTINCT coin FROM fills WHERE address=? ORDER BY coin",(wallet["address"],))
@@ -385,14 +386,50 @@ def wallet_admin():
             if not ADDR_RE.fullmatch(a.strip()):st.error("钱包地址格式不正确。")
             else:save_wallet(DB_PATH,a,name,True,note);st.success("已添加，采集器下一轮自动读取。");st.rerun()
     if wallets:
-        st.dataframe(pd.DataFrame([{"标签":label(w),"地址":w["address"],"状态":"启用" if w["enabled"] else "停用","备注":w["notes"],"添加时间":w["added_at"]} for w in wallets]),use_container_width=True,hide_index=True)
+        st.dataframe(pd.DataFrame([{"标签":label(w),"地址":w["address"],"状态":"启用" if w["enabled"] else "停用","钉钉提醒":"开启" if w.get("notify_enabled") else "关闭","备注":w["notes"],"添加时间":w["added_at"]} for w in wallets]),use_container_width=True,hide_index=True)
         with st.form("v22_wallet_toggle"):
-            a=st.selectbox("选择钱包",[w["address"] for w in wallets],format_func=lambda x:next((label(w) for w in wallets if w["address"]==x),x));cur=next(w for w in wallets if w["address"]==a);enabled=st.toggle("启用监控",value=bool(cur["enabled"]));ok=st.form_submit_button("保存状态")
-            if ok:set_wallet_enabled(DB_PATH,a,enabled);st.success("状态已更新，历史数据保留。");st.rerun()
+            a=st.selectbox("选择钱包",[w["address"] for w in wallets],format_func=lambda x:next((label(w) for w in wallets if w["address"]==x),x));cur=next(w for w in wallets if w["address"]==a);enabled=st.toggle("启用监控",value=bool(cur["enabled"]));notify=st.toggle("钉钉提醒此钱包",value=bool(cur.get("notify_enabled",0)));ok=st.form_submit_button("保存状态")
+            if ok:set_wallet_enabled(DB_PATH,a,enabled);set_wallet_notify(DB_PATH,a,notify);st.success("钱包设置已更新。");st.rerun()
+
+def dingtalk_page():
+    st.subheader("钉钉通知设置")
+    st.caption("只对钱包管理中单独开启提醒的钱包推送。成交通过 WebSocket 或 REST 补录进入数据库后触发；历史补录仅对最近 3 分钟内的成交提醒，避免首次启用时刷屏。")
+    settings=get_dingtalk_settings(DB_PATH)
+    configured=bool(settings.get("webhook"))
+    st.write("机器人状态："+("已配置" if configured else "尚未配置"))
+    with st.form("dingtalk_settings_form"):
+        webhook=st.text_input("钉钉自定义机器人 Webhook",placeholder="https://oapi.dingtalk.com/robot/send?access_token=...",help="留空并保存不会覆盖已有地址。")
+        secret=st.text_input("加签密钥（如机器人启用了加签）",type="password",placeholder="留空表示保持现有密钥")
+        save=st.form_submit_button("保存钉钉配置",type="primary")
+        if save:
+            if webhook.strip() and not webhook.strip().startswith("https://"):
+                st.error("Webhook 必须以 https:// 开头。")
+            else:
+                if webhook.strip():set_dingtalk_setting(DB_PATH,"webhook",webhook.strip())
+                if secret.strip():set_dingtalk_setting(DB_PATH,"secret",secret.strip())
+                st.success("配置已保存。")
+                st.rerun()
+    c1,c2=st.columns(2)
+    with c1:
+        if st.button("发送测试消息",disabled=not configured):
+            current=get_dingtalk_settings(DB_PATH)
+            try:
+                send_markdown(current["webhook"],current.get("secret",""),"Hyperliquid 机器人测试","### 钉钉通知测试成功\\n你的 Hyperliquid 钱包监控系统已连接钉钉。")
+                st.success("测试消息已发送，请检查钉钉群。")
+            except Exception as e:st.error("发送失败："+str(e))
+    with c2:
+        if st.button("清除机器人配置",disabled=not configured):
+            set_dingtalk_setting(DB_PATH,"webhook","");set_dingtalk_setting(DB_PATH,"secret","")
+            st.success("钉钉配置已清除。");st.rerun()
+    status=get_status(DB_PATH)
+    st.caption("最近成功推送："+status.get("dingtalk_last_success_utc","尚无记录"))
+    if status.get("dingtalk_last_error"):st.error("最近推送错误："+status["dingtalk_last_error"])
+    st.info("Webhook 和加签密钥保存在服务器 SQLite 数据库中，不写入 GitHub 源码；请勿把机器人地址或密钥发到公开仓库。")
 
 if page=="全局总览":global_page()
 elif page=="全部实时成交":live_page()
 elif page=="钱包管理":wallet_admin()
+elif page=="钉钉通知":dingtalk_page()
 elif wallet is None:header("尚未添加钱包","请先在钱包管理中添加一个地址。");wallet_admin()
 elif page=="持仓与交易":trade_page(wallet["address"],coin)
 elif page=="钱包概览":wallet_home(wallet)

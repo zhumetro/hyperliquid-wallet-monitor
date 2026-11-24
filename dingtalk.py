@@ -15,7 +15,7 @@ def signed_webhook(webhook: str, secret: str = "") -> str:
         return webhook
     parts = urlsplit(webhook)
     timestamp = str(int(time.time() * 1000))
-    string_to_sign = f"{timestamp}\\n{secret}".encode("utf-8")
+    string_to_sign = f"{timestamp}\n{secret}".encode("utf-8")
     digest = hmac.new(secret.encode("utf-8"), string_to_sign, hashlib.sha256).digest()
     sign = quote(base64.b64encode(digest).decode("utf-8"), safe="")
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
@@ -58,19 +58,19 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
     px = _number(fill.get("px"))
     notional = px * size
     dex = str(fill.get("dex") or "")
-    dex_text = f"\\n> DEX：{dex}" if dex else ""
+    dex_text = f"\n> DEX：{dex}" if dex else ""
     title = f"{coin} {side_label} · {action}"
     markdown = (
-        f"### {title}\\n"
-        f"> 钱包：{wallet_text}\\n"
-        f"> 合约：{coin}{dex_text}\\n"
-        f"> 买卖方向：**{side_label}**\\n"
-        f"> 仓位动作：**{action}**\\n"
-        f"> 成交价格：{px:,.8g}\\n"
-        f"> 成交数量：{size:,.8g}\\n"
-        f"> 成交金额：${notional:,.2f}\\n"
-        f"> 成交前仓位：{before:,.8g}\\n"
-        f"> 成交后仓位：{after:,.8g}\\n"
+        f"### {title}\n"
+        f"> 钱包：{wallet_text}\n"
+        f"> 合约：{coin}{dex_text}\n"
+        f"> 买卖方向：**{side_label}**\n"
+        f"> 仓位动作：**{action}**\n"
+        f"> 成交价格：{px:,.8g}\n"
+        f"> 成交数量：{size:,.8g}\n"
+        f"> 成交金额：${notional:,.2f}\n"
+        f"> 成交前仓位：{before:,.8g}\n"
+        f"> 成交后仓位：{after:,.8g}\n"
         f"> 成交时间：{time_text}"
     )
     return title, markdown

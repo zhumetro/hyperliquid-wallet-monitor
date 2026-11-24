@@ -68,7 +68,7 @@ def save_fill(db_path,address,dex,f,notify=False):
         inserted=cur.rowcount>0
         if inserted and notify and int(f.get('time',f.get('timestamp',0)) or 0)>=int(__import__('time').time()*1000)-180000:
             wallet=c.execute('SELECT label,notify_enabled FROM wallets WHERE address=?',(address.lower(),)).fetchone()
-            if wallet and wallet['notify_enabled']:
+            if wallet and wallet['notify_enabled'] and c.execute("SELECT 1 FROM dingtalk_settings WHERE key='webhook'").fetchone():
                 fill_id=c.execute('SELECT last_insert_rowid()').fetchone()[0]
                 payload=dict(f);payload.update({'address':address.lower(),'dex':dex or '', 'wallet_label':wallet['label'] or ''})
                 c.execute('INSERT OR IGNORE INTO notification_outbox(fill_id,payload) VALUES(?,?)',(int(fill_id),json.dumps(payload,ensure_ascii=False)))

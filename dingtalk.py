@@ -40,10 +40,13 @@ def send_markdown(webhook: str, secret: str, title: str, markdown: str, timeout:
 def fill_markdown(fill: dict) -> tuple[str, str]:
     side = str(fill.get("side") or "").upper()
     side_label = "买入" if side in ("B", "BUY") else "卖出" if side in ("A", "SELL") else str(fill.get("side") or "未知")
-    before = _number(fill.get("startPosition"))
+    raw_before = fill.get("startPosition")
+    before = _number(raw_before)
     size = abs(_number(fill.get("sz")))
-    after = before + (size if side_label == "买入" else -size if side_label == "卖出" else 0)
-    if abs(before) < 1e-10:
+    after = None if raw_before in (None, "") else before + (size if side_label == "买入" else -size if side_label == "卖出" else 0)
+    if after is None:
+        action = "仓位变化待核验"
+    elif abs(before) < 1e-10:
         action = "开多" if after > 0 else "开空" if after < 0 else "仓位变化待核验"
     elif before > 0:
         action = "加多" if after > before + 1e-10 else "减多" if after > 1e-10 else "反手：平多开空" if after < -1e-10 else "平多"
@@ -69,8 +72,8 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
         f"> 成交价格：{px:,.8g}\n"
         f"> 成交数量：{size:,.8g}\n"
         f"> 成交金额：${notional:,.2f}\n"
-        f"> 成交前仓位：{before:,.8g}\n"
-        f"> 成交后仓位：{after:,.8g}\n"
+        (f"> 成交前仓位：{before:,.8g}\n" if raw_before not in (None, "") else "> 成交前仓位：未知\n")
+        + (f"> 成交后仓位：{after:,.8g}\n" if after is not None else "> 成交后仓位：未知\n")
         f"> 成交时间：{time_text}"
     )
     return title, markdown

@@ -400,13 +400,15 @@ def dingtalk_page():
     with st.form("dingtalk_settings_form"):
         webhook=st.text_input("钉钉自定义机器人 Webhook",placeholder="https://oapi.dingtalk.com/robot/send?access_token=...",help="留空并保存不会覆盖已有地址。")
         secret=st.text_input("加签密钥（如机器人启用了加签）",type="password",placeholder="留空表示保持现有密钥")
+        clear_secret=st.checkbox("清除现有加签密钥（机器人未启用加签时使用）")
         save=st.form_submit_button("保存钉钉配置",type="primary")
         if save:
             if webhook.strip() and not webhook.strip().startswith("https://"):
                 st.error("Webhook 必须以 https:// 开头。")
             else:
                 if webhook.strip():set_dingtalk_setting(DB_PATH,"webhook",webhook.strip())
-                if secret.strip():set_dingtalk_setting(DB_PATH,"secret",secret.strip())
+                if clear_secret:set_dingtalk_setting(DB_PATH,"secret","")
+                elif secret.strip():set_dingtalk_setting(DB_PATH,"secret",secret.strip())
                 st.success("配置已保存。")
                 st.rerun()
     c1,c2=st.columns(2)

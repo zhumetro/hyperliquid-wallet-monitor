@@ -11,7 +11,7 @@ def connect(db_path: str):
 def init_db(db_path: str):
     with connect(db_path) as c:
         c.executescript('''
-        CREATE TABLE IF NOT EXISTS wallets(address TEXT PRIMARY KEY,label TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,notes TEXT NOT NULL DEFAULT '',added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS wallets(address TEXT PRIMARY KEY,label TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,notes TEXT NOT NULL DEFAULT '',added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,notify_enabled INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS fills(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',coin TEXT NOT NULL,time_ms INTEGER NOT NULL,tid TEXT NOT NULL DEFAULT '',hash TEXT NOT NULL DEFAULT '',oid TEXT NOT NULL DEFAULT '',side TEXT,dir TEXT,px REAL,sz REAL,start_position REAL,closed_pnl REAL,fee REAL,fee_token TEXT,crossed INTEGER,raw_json TEXT NOT NULL,UNIQUE(address,dex,coin,time_ms,tid,oid,px,sz,side));
         CREATE INDEX IF NOT EXISTS idx_fills_wallet_time ON fills(address,time_ms);
         CREATE TABLE IF NOT EXISTS snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',time_ms INTEGER NOT NULL,account_value REAL,total_ntl_pos REAL,total_margin_used REAL,withdrawable REAL,raw_json TEXT NOT NULL);
@@ -21,6 +21,8 @@ def init_db(db_path: str):
         CREATE TABLE IF NOT EXISTS ledger_updates(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,time_ms INTEGER NOT NULL,hash TEXT NOT NULL DEFAULT '',event_type TEXT NOT NULL DEFAULT '',amount REAL,raw_json TEXT NOT NULL,UNIQUE(address,time_ms,hash,event_type));
         CREATE TABLE IF NOT EXISTS cursors(address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',last_fill_time_ms INTEGER NOT NULL DEFAULT 0,last_ledger_poll_ms INTEGER NOT NULL DEFAULT 0,last_snapshot_ms INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(address,dex));
         CREATE TABLE IF NOT EXISTS app_status(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS dingtalk_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS notification_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,fill_id INTEGER NOT NULL UNIQUE,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,sent_at TEXT);
         CREATE TABLE IF NOT EXISTS trade_cycles(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',coin TEXT NOT NULL,direction TEXT NOT NULL,start_time_ms INTEGER NOT NULL,end_time_ms INTEGER,avg_entry_px REAL,exit_avg_px REAL,opened_size REAL NOT NULL DEFAULT 0,closed_size REAL NOT NULL DEFAULT 0,realized_pnl REAL NOT NULL DEFAULT 0,fees REAL NOT NULL DEFAULT 0,status TEXT NOT NULL,fill_count INTEGER NOT NULL DEFAULT 0,raw_note TEXT NOT NULL DEFAULT '');
         CREATE INDEX IF NOT EXISTS idx_cycles_wallet_time ON trade_cycles(address,start_time_ms);
         ''')
@@ -28,6 +30,8 @@ def init_db(db_path: str):
         if 'updated_at' not in cols:
             c.execute('ALTER TABLE wallets ADD COLUMN updated_at TEXT')
             c.execute('UPDATE wallets SET updated_at=CURRENT_TIMESTAMP WHERE updated_at IS NULL')
+        if 'notify_enabled' not in cols:
+            c.execute('ALTER TABLE wallets ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 0')
 
 def set_status(db_path,key,value):
     with connect(db_path) as c: c.execute('INSERT INTO app_status(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP',(key,str(value)))
@@ -39,13 +43,36 @@ def save_wallet(db_path,address,label='',enabled=True,notes=''):
     with connect(db_path) as c: c.execute("INSERT INTO wallets(address,label,enabled,notes) VALUES(?,?,?,?) ON CONFLICT(address) DO UPDATE SET label=excluded.label,enabled=excluded.enabled,notes=excluded.notes,updated_at=CURRENT_TIMESTAMP",(address.strip().lower(),label,int(enabled),notes))
 def set_wallet_enabled(db_path,address,enabled):
     with connect(db_path) as c: c.execute('UPDATE wallets SET enabled=?,updated_at=CURRENT_TIMESTAMP WHERE address=?',(int(enabled),address.lower()))
-def save_fill(db_path,address,dex,f):
+def set_wallet_notify(db_path,address,enabled):
+    with connect(db_path) as c: c.execute('UPDATE wallets SET notify_enabled=?,updated_at=CURRENT_TIMESTAMP WHERE address=?',(int(enabled),address.lower()))
+def set_dingtalk_setting(db_path,key,value):
+    with connect(db_path) as c:
+        if value: c.execute('INSERT INTO dingtalk_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',(key,str(value)))
+        else: c.execute('DELETE FROM dingtalk_settings WHERE key=?',(key,))
+def get_dingtalk_settings(db_path):
+    with connect(db_path) as c: return {r['key']:r['value'] for r in c.execute('SELECT key,value FROM dingtalk_settings')}
+def next_notification(db_path):
+    with connect(db_path) as c:
+        r=c.execute("SELECT * FROM notification_outbox WHERE status='PENDING' ORDER BY id LIMIT 1").fetchone()
+        return dict(r) if r else None
+def finish_notification(db_path,job_id,error=''):
+    with connect(db_path) as c:
+        if error: c.execute("UPDATE notification_outbox SET attempts=attempts+1,last_error=?,status=CASE WHEN attempts>=4 THEN 'FAILED' ELSE 'PENDING' END WHERE id=?",(str(error)[:500],int(job_id)))
+        else: c.execute("UPDATE notification_outbox SET status='SENT',sent_at=CURRENT_TIMESTAMP,last_error='' WHERE id=?",(int(job_id),))
+def save_fill(db_path,address,dex,f,notify=False):
     def n(v):
         try:return float(v) if v not in (None,'') else None
         except (TypeError,ValueError):return None
     with connect(db_path) as c:
         cur=c.execute('INSERT OR IGNORE INTO fills(address,dex,coin,time_ms,tid,hash,oid,side,dir,px,sz,start_position,closed_pnl,fee,fee_token,crossed,raw_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(address.lower(),dex or '',str(f.get('coin','')),int(f.get('time',f.get('timestamp',0)) or 0),str(f.get('tid','')),str(f.get('hash','')),str(f.get('oid','')),f.get('side'),f.get('dir'),n(f.get('px')),n(f.get('sz')),n(f.get('startPosition')),n(f.get('closedPnl')),n(f.get('fee')),f.get('feeToken'),int(bool(f.get('crossed',False))),json.dumps(f,ensure_ascii=False)))
-        return cur.rowcount>0
+        inserted=cur.rowcount>0
+        if inserted and notify and int(f.get('time',f.get('timestamp',0)) or 0)>=int(__import__('time').time()*1000)-180000:
+            wallet=c.execute('SELECT label,notify_enabled FROM wallets WHERE address=?',(address.lower(),)).fetchone()
+            if wallet and wallet['notify_enabled']:
+                fill_id=c.execute('SELECT last_insert_rowid()').fetchone()[0]
+                payload=dict(f);payload.update({'address':address.lower(),'dex':dex or '', 'wallet_label':wallet['label'] or ''})
+                c.execute('INSERT OR IGNORE INTO notification_outbox(fill_id,payload) VALUES(?,?)',(int(fill_id),json.dumps(payload,ensure_ascii=False)))
+        return inserted
 def save_snapshot(db_path,address,dex,state,time_ms):
     def n(v):
         try:return float(v) if v is not None else None

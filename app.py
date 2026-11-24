@@ -266,6 +266,13 @@ def trade_page(address,selected_coin):
                     m[1].metric("当前持仓均价",f"{float(p.entry_px):,.8g}" if pd.notna(p.entry_px) else "—")
                     m[2].metric("名义价值 USD",f"{float(p.position_value):,.2f}" if pd.notna(p.position_value) else "—")
                     m[3].metric("ROE",f"{float(p.return_on_equity)*100:.2f}%" if pd.notna(p.return_on_equity) else "—")
+                    leverage_label=f"{float(p.leverage_setting):g}x" if pd.notna(p.leverage_setting) else "—"
+                    margin_mode_label={"cross":"全仓","isolated":"逐仓"}.get(str(p.leverage_type or "").lower(),str(p.leverage_type or "—"))
+                    m=st.columns(4)
+                    m[0].metric("杠杆",leverage_label)
+                    m[1].metric("保证金模式",margin_mode_label)
+                    m[2].metric("占用保证金 USD",f"{float(p.margin_used):,.2f}" if pd.notna(p.margin_used) else "—")
+                    m[3].metric("强平价格",f"{float(p.liquidation_px):,.8g}" if pd.notna(p.liquidation_px) else "—")
                     st.caption(f"DEX：{dex or '默认 Perp'} · 最新持仓快照：{fmt(p.time_ms)}")
                     if candidates.empty:
                         st.warning("最新快照显示该合约仍有持仓，但没有匹配到 OPEN 交易周期。可能是监控开始前已有仓位、成交历史不完整或周期重建存在断点。")
@@ -306,6 +313,24 @@ def trade_page(address,selected_coin):
                     m[1].metric("平仓均价",f"{float(cycle.exit_avg_px):,.8g}" if pd.notna(cycle.exit_avg_px) else "—")
                     m[2].metric("已实现盈亏",f"USD {float(cycle.realized_pnl or 0):,.2f}")
                     m[3].metric("净盈亏（未扣资金费）",f"USD {net:,.2f}")
+                    historical_position=q("""SELECT * FROM positions
+                        WHERE address=? AND dex=? AND coin=? AND time_ms>=? AND time_ms<=?
+                          AND ABS(COALESCE(szi,0))>?
+                        ORDER BY time_ms DESC,id DESC LIMIT 1""",
+                        (address,str(cycle.dex or ""),str(cycle.coin),int(cycle.start_time_ms),int(cycle.end_time_ms),EPS))
+                    st.markdown("**该交易周期最后一次采集到的杠杆与保证金信息**")
+                    if historical_position.empty:
+                        st.info("该周期内没有保存到非零持仓快照，因此无法还原这笔历史仓位的杠杆、保证金模式、占用保证金和强平价格。")
+                    else:
+                        hp=historical_position.iloc[0]
+                        historical_leverage=f"{float(hp.leverage_setting):g}x" if pd.notna(hp.leverage_setting) else "—"
+                        historical_mode={"cross":"全仓","isolated":"逐仓"}.get(str(hp.leverage_type or "").lower(),str(hp.leverage_type or "—"))
+                        hm=st.columns(4)
+                        hm[0].metric("杠杆",historical_leverage)
+                        hm[1].metric("保证金模式",historical_mode)
+                        hm[2].metric("占用保证金 USD",f"{float(hp.margin_used):,.2f}" if pd.notna(hp.margin_used) else "—")
+                        hm[3].metric("强平价格",f"{float(hp.liquidation_px):,.8g}" if pd.notna(hp.liquidation_px) else "—")
+                        st.caption(f"历史账户状态快照时间：{fmt(hp.time_ms)}。这是持仓期间最近一次采集记录，不保证等于最后一笔平仓成交瞬间的数值。")
                     st.caption(f"DEX：{cycle.dex or '默认 Perp'} · {time_label}：{fmt(cycle.start_time_ms)} · 结束：{fmt(cycle.end_time_ms)} · 成交条数：{int(cycle.fill_count or 0)}")
                     if cycle.raw_note:st.caption(str(cycle.raw_note))
                     params=[address,str(cycle.dex or ""),str(cycle.coin),int(cycle.start_time_ms)]

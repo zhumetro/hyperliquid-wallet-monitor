@@ -61,7 +61,7 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
     dex_text = f"\n> DEX：{dex}" if dex else ""
     title = f"{coin} {side_label} · {action}"
     markdown = (
-        f"### {title}\n"
+        f"### Hyperliquid 交易提醒 · {title}\n"
         f"> 钱包：{wallet_text}\n"
         f"> 合约：{coin}{dex_text}\n"
         f"> 买卖方向：**{side_label}**\n"

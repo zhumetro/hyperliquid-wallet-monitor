@@ -63,7 +63,21 @@ if wallets:
     wallet=next(w for w in wallets if w["address"]==chosen)
 else: wallet=None
 st.sidebar.divider()
-page=st.sidebar.radio("工作区",["全局总览","全部实时成交","钱包管理","钉钉通知","持仓与交易","钱包概览","实时交易","交易分析","风险分析","账户与数据","系统状态"],key="v22_page")
+def _select_workspace_page(key):
+    st.session_state["v23_active_page"]=st.session_state[key]
+st.sidebar.markdown("**核心研究**")
+st.sidebar.radio("核心研究",["全局总览","钱包概览","持仓与交易","交易分析","风险分析"],
+    key="v23_core_page",label_visibility="collapsed",
+    on_change=_select_workspace_page,args=("v23_core_page",))
+st.sidebar.markdown("**实时监控与通知**")
+st.sidebar.radio("实时监控与通知",["实时交易","钉钉通知"],
+    key="v23_live_page",label_visibility="collapsed",
+    on_change=_select_workspace_page,args=("v23_live_page",))
+st.sidebar.markdown("**钱包与系统管理**")
+st.sidebar.radio("钱包与系统管理",["钱包管理","账户与数据","系统状态"],
+    key="v23_admin_page",label_visibility="collapsed",
+    on_change=_select_workspace_page,args=("v23_admin_page",))
+page=st.session_state.get("v23_active_page","全局总览")
 coin="全部合约"
 if wallet:
     cdf=q("SELECT DISTINCT coin FROM fills WHERE address=? ORDER BY coin",(wallet["address"],))
@@ -393,7 +407,7 @@ def wallet_admin():
 
 def dingtalk_page():
     st.subheader("钉钉通知设置")
-    st.caption("只对钱包管理中单独开启提醒的钱包推送。成交通过 WebSocket 或 REST 补录进入数据库后触发；历史补录仅对最近 3 分钟内的成交提醒，避免首次启用时刷屏。")
+    st.caption("只对钱包管理中单独开启提醒的钱包推送。每笔成交会发送 A 模式逐笔提醒；同一钱包、DEX、合约及持仓方向在连续成交静默 10 秒后，另发送 B 模式合并提醒。历史补录仅对最近 3 分钟内的新成交提醒，避免首次同步刷屏。")
     settings=get_dingtalk_settings(DB_PATH)
     configured=bool(settings.get("webhook"))
     st.write("机器人状态："+("已配置" if configured else "尚未配置"))
@@ -426,15 +440,15 @@ def dingtalk_page():
     status=get_status(DB_PATH)
     st.caption("最近成功推送："+status.get("dingtalk_last_success_utc","尚无记录"))
     if status.get("dingtalk_last_error"):st.error("最近推送错误："+status["dingtalk_last_error"])
+    st.markdown("**提醒内容**\n\n- **模式 A｜逐笔成交：** 每个 fill 单独推送，保留执行细节。\n- **模式 B｜合并仓位：** 同钱包、同 DEX、同合约、同持仓方向的连续成交合并，展示笔数、累计数量、加权均价和仓位变化；最后一笔成交后静默 10 秒发送。\n\n两种模式同时启用；钱包管理里的提醒开关控制该钱包是否同时接收两种提醒。")
     st.info("Webhook 和加签密钥保存在服务器 SQLite 数据库中，不写入 GitHub 源码；请勿把机器人地址或密钥发到公开仓库。")
 
 if page=="全局总览":global_page()
-elif page=="全部实时成交":live_page()
 elif page=="钱包管理":wallet_admin()
 elif page=="钉钉通知":dingtalk_page()
 elif wallet is None:header("尚未添加钱包","请先在钱包管理中添加一个地址。");wallet_admin()
-elif page=="持仓与交易":trade_page(wallet["address"],coin)
 elif page=="钱包概览":wallet_home(wallet)
+elif page=="持仓与交易":trade_page(wallet["address"],coin)
 elif page=="实时交易":live_page(wallet["address"],coin)
 elif page=="交易分析":analysis_page(wallet["address"],coin)
 elif page=="风险分析":risk_page(wallet["address"],coin)

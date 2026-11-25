@@ -116,3 +116,54 @@ def _number(value) -> float:
         return float(value or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def batch_markdown(fills: list[dict]) -> tuple[str, str]:
+    if not fills:
+        return "Hyperliquid 仓位合并提醒", "没有可展示的成交。"
+    first, last = fills[0], fills[-1]
+    sizes = [abs(_number(x.get("sz"))) for x in fills]
+    total = sum(sizes)
+    avg = sum(_number(x.get("px")) * q for x, q in zip(fills, sizes)) / total if total else 0
+    before = first.get("startPosition")
+    side = str(first.get("side") or "").upper()
+    delta = 1 if side in ("B", "BUY") else -1 if side in ("A", "SELL") else 0
+    final_side = str(last.get("side") or "").upper()
+    final_delta = 1 if final_side in ("B", "BUY") else -1 if final_side in ("A", "SELL") else 0
+    after = _number(last.get("startPosition")) + final_delta * abs(_number(last.get("sz"))) if last.get("startPosition") not in (None, "") and final_delta else None
+    coin = str(first.get("coin") or "未知合约")
+    wallet = str(first.get("wallet_label") or first.get("address") or "")
+    dex = str(first.get("dex") or "")
+    times = [int(x.get("time", x.get("timestamp", 0)) or 0) for x in fills]
+    start = datetime.fromtimestamp(min(times)/1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if any(times) else "未知"
+    end = datetime.fromtimestamp(max(times)/1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if any(times) else "未知"
+    side_label = "买入" if delta > 0 else "卖出" if delta < 0 else "混合方向"
+    before_num = _number(before) if before not in (None, "") else None
+    after_num = after
+    if before_num is None or after_num is None:
+        action_label = "仓位动作待核验"
+    elif abs(before_num) < 1e-10:
+        action_label = "开仓/加仓"
+    elif before_num * after_num < 0:
+        action_label = "反手"
+    elif abs(after_num) > abs(before_num):
+        action_label = "加仓"
+    else:
+        action_label = "减仓/平仓"
+    title = f"{coin} 仓位合并提醒 · {len(fills)} 笔"
+    lines = [
+        f"### Hyperliquid 仓位合并提醒 · {coin}",
+        f"> 钱包：{wallet}",
+        f"> 合约：{coin}",
+        f"> DEX：{dex or '默认 Perp'}",
+        f"> 成交笔数：**{len(fills)}**",
+        f"> 成交方向：{side_label}",
+        f"> 仓位动作：**{action_label}**",
+        f"> 累计成交数量：**{total:,.8g}**",
+        f"> 加权成交均价：**{avg:,.8g}**",
+        f"> 成交前仓位：{_number(before):,.8g}" if before not in (None, "") else "> 成交前仓位：未知",
+        f"> 最后一笔成交后仓位：{after:,.8g}" if after is not None else "> 最后一笔成交后仓位：未知",
+        f"> 成交时间范围：{start} — {end}",
+        "> 合并窗口：连续成交静默 10 秒后发送",
+    ]
+    return title, "\n".join(lines)

@@ -1,5 +1,5 @@
 from __future__ import annotations
-import json, sqlite3
+import json, sqlite3, time
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,7 @@ def init_db(db_path: str):
         CREATE TABLE IF NOT EXISTS app_status(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS dingtalk_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS notification_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,fill_id INTEGER NOT NULL UNIQUE,payload TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,sent_at TEXT);
+        CREATE TABLE IF NOT EXISTS notification_batches(id INTEGER PRIMARY KEY AUTOINCREMENT,batch_key TEXT NOT NULL UNIQUE,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',coin TEXT NOT NULL,direction TEXT NOT NULL,payloads TEXT NOT NULL,updated_at REAL NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',sent_at TEXT);
         CREATE TABLE IF NOT EXISTS trade_cycles(id INTEGER PRIMARY KEY AUTOINCREMENT,address TEXT NOT NULL,dex TEXT NOT NULL DEFAULT '',coin TEXT NOT NULL,direction TEXT NOT NULL,start_time_ms INTEGER NOT NULL,end_time_ms INTEGER,avg_entry_px REAL,exit_avg_px REAL,opened_size REAL NOT NULL DEFAULT 0,closed_size REAL NOT NULL DEFAULT 0,realized_pnl REAL NOT NULL DEFAULT 0,fees REAL NOT NULL DEFAULT 0,status TEXT NOT NULL,fill_count INTEGER NOT NULL DEFAULT 0,raw_note TEXT NOT NULL DEFAULT '');
         CREATE INDEX IF NOT EXISTS idx_cycles_wallet_time ON trade_cycles(address,start_time_ms);
         ''')
@@ -54,11 +55,21 @@ def get_dingtalk_settings(db_path):
 def next_notification(db_path):
     with connect(db_path) as c:
         r=c.execute("SELECT * FROM notification_outbox WHERE status='PENDING' ORDER BY id LIMIT 1").fetchone()
-        return dict(r) if r else None
-def finish_notification(db_path,job_id,error=''):
+        if r:
+            job=dict(r);job['kind']='fill';return job
+        r=c.execute("SELECT * FROM notification_batches WHERE status='PENDING' AND updated_at<=? ORDER BY id LIMIT 1",(time.time()-10,)).fetchone()
+        if r:
+            job=dict(r)
+            if len(json.loads(job['payloads'])) < 2:
+                c.execute("UPDATE notification_batches SET status='SENT',sent_at=CURRENT_TIMESTAMP WHERE id=?",(job['id'],))
+                return None
+            job['kind']='batch';return job
+        return None
+def finish_notification(db_path,job_id,error='',kind='fill'):
+    table='notification_batches' if kind=='batch' else 'notification_outbox'
     with connect(db_path) as c:
-        if error: c.execute("UPDATE notification_outbox SET attempts=attempts+1,last_error=?,status=CASE WHEN attempts>=4 THEN 'FAILED' ELSE 'PENDING' END WHERE id=?",(str(error)[:500],int(job_id)))
-        else: c.execute("UPDATE notification_outbox SET status='SENT',sent_at=CURRENT_TIMESTAMP,last_error='' WHERE id=?",(int(job_id),))
+        if error: c.execute(f"UPDATE {table} SET attempts=attempts+1,last_error=?,status=CASE WHEN attempts>=4 THEN 'FAILED' ELSE 'PENDING' END WHERE id=?",(str(error)[:500],int(job_id)))
+        else: c.execute(f"UPDATE {table} SET status='SENT',sent_at=CURRENT_TIMESTAMP,last_error='' WHERE id=?",(int(job_id),))
 def save_fill(db_path,address,dex,f,notify=False):
     def n(v):
         try:return float(v) if v not in (None,'') else None
@@ -72,6 +83,27 @@ def save_fill(db_path,address,dex,f,notify=False):
                 fill_id=c.execute('SELECT last_insert_rowid()').fetchone()[0]
                 payload=dict(f);payload.update({'address':address.lower(),'dex':dex or '', 'wallet_label':wallet['label'] or ''})
                 c.execute('INSERT OR IGNORE INTO notification_outbox(fill_id,payload) VALUES(?,?)',(int(fill_id),json.dumps(payload,ensure_ascii=False)))
+                before=n(f.get('startPosition'))
+                size=abs(n(f.get('sz')) or 0)
+                side=str(f.get('side') or '').upper()
+                delta=size if side in ('B','BUY') else -size if side in ('A','SELL') else 0
+                after=(before+delta) if before is not None and side in ('B','BUY','A','SELL') else None
+                direction=('LONG' if after>1e-10 else 'SHORT' if after < -1e-10 else 'LONG' if before and before>0 else 'SHORT' if before and before<0 else 'UNKNOWN')
+                if before is None or after is None:
+                    phase='UNKNOWN'
+                elif abs(before)<1e-10 or before*after<0 or abs(after)>abs(before)+1e-10:
+                    phase='INCREASE'
+                else:
+                    phase='REDUCE'
+                direction=f'{direction}:{phase}'
+                now=time.time()
+                batch=c.execute("SELECT id,payloads FROM notification_batches WHERE address=? AND dex=? AND coin=? AND direction=? AND status='PENDING' AND updated_at>? ORDER BY id DESC LIMIT 1",(address.lower(),dex or '',str(f.get('coin','')),direction,now-10)).fetchone()
+                if batch:
+                    items=json.loads(batch['payloads']);items.append(payload)
+                    c.execute("UPDATE notification_batches SET payloads=?,updated_at=? WHERE id=?",(json.dumps(items,ensure_ascii=False),now,batch['id']))
+                else:
+                    batch_key='|'.join((address.lower(),dex or '',str(f.get('coin','')),direction,str(fill_id)))
+                    c.execute("INSERT OR IGNORE INTO notification_batches(batch_key,address,dex,coin,direction,payloads,updated_at) VALUES(?,?,?,?,?,?,?)",(batch_key,address.lower(),dex or '',str(f.get('coin','')),direction,json.dumps([payload],ensure_ascii=False),now))
         return inserted
 def save_snapshot(db_path,address,dex,state,time_ms):
     def n(v):

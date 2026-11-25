@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 import requests,websocket
 from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification
-from dingtalk import fill_markdown,send_markdown
+from dingtalk import fill_markdown,batch_markdown,send_markdown
 ROOT=Path(__file__).resolve().parent
 CFG=json.loads((ROOT/'config.json').read_text(encoding='utf-8'))
 DB_PATH=str(ROOT/CFG.get('database_path','data/monitor.db')); API_URL=CFG.get('api_url','https://api.hyperliquid.xyz/info'); WS_URL=CFG.get('ws_url','wss://api.hyperliquid.xyz/ws')
@@ -73,17 +73,20 @@ class DingTalkNotificationWorker(threading.Thread):
                 if not job:
                     self.stop_event.wait(2)
                     continue
-                payload=json.loads(job['payload'])
-                title,markdown=fill_markdown(payload)
+                if job.get('kind') == 'batch':
+                    title,markdown=batch_markdown(json.loads(job['payloads']))
+                else:
+                    payload=json.loads(job['payload'])
+                    title,markdown=fill_markdown(payload)
                 send_markdown(webhook,secret,title,markdown)
-                finish_notification(DB_PATH,job['id'])
+                finish_notification(DB_PATH,job['id'],kind=job.get('kind','fill'))
                 set_status(DB_PATH,'dingtalk_last_success_utc',datetime.now(timezone.utc).isoformat())
                 set_status(DB_PATH,'dingtalk_last_error','')
             except Exception as e:
                 log.warning('DingTalk notification failed: %s',e)
                 try:
                     if job:
-                        finish_notification(DB_PATH,job['id'],str(e))
+                        finish_notification(DB_PATH,job['id'],str(e),kind=job.get('kind','fill'))
                     set_status(DB_PATH,'dingtalk_last_error',str(e))
                 except Exception:
                     log.exception('Could not update DingTalk notification status')

@@ -208,11 +208,32 @@ def market_trade_page(address,selected_coin):
     st.caption("全部成交仍保存在统一 fills 数据表中，并通过 market_type 区分；市场筛选不会改变原始成交。")
 
 def analysis_page(address,selected_coin):
-    st.subheader("交易分析");st.caption("净盈亏 = 已实现盈亏 − 手续费；尚未分摊资金费。")
-    where,params=scope(address,selected_coin);sql="SELECT * FROM trade_cycles"
+    st.subheader("交易分析")
+    st.caption("选择市场类型后，按相同市场口径统计；永续周期净盈亏 = 已实现盈亏 − 手续费，尚未分摊资金费。")
+    market_view=st.selectbox("市场类型",["全部市场","现货","主站永续（期货）","HIP-3 永续合约"],key="v24_analysis_market")
+    where,params=scope(address,selected_coin)
+    if market_view=="主站永续（期货）": where.append("dex=''")
+    elif market_view=="HIP-3 永续合约": where.append("dex<>''")
+    sql="SELECT * FROM trade_cycles"
     if where:sql+=" WHERE "+" AND ".join(where)
     sql+=" ORDER BY COALESCE(end_time_ms,start_time_ms),id";cyc=q(sql,params)
-    if cyc.empty:st.info("当前钱包/合约下暂无交易周期。");return
+    spot_fills=q("SELECT * FROM fills WHERE address=? AND market_type='SPOT' ORDER BY time_ms,id",(address,))
+    if selected_coin!="全部合约" and not spot_fills.empty: spot_fills=spot_fills[spot_fills.coin==selected_coin]
+    if market_view=="现货":
+        st.info("现货不是带杠杆的多空持仓周期。下面先展示真实现货成交活动；在完整处理历史转账、成本基础和手续费币种前，不把现货成交量冒充已实现盈亏、胜率或 ROE。")
+        if spot_fills.empty: st.info("当前筛选下没有现货成交。");return
+        notionals=pd.to_numeric(spot_fills.px,errors="coerce").fillna(0)*pd.to_numeric(spot_fills.sz,errors="coerce").fillna(0)
+        buys=int((spot_fills.side=="B").sum()); sells=int((spot_fills.side=="A").sum())
+        m=st.columns(4);m[0].metric("现货成交笔数",len(spot_fills));m[1].metric("买入笔数",buys);m[2].metric("卖出笔数",sells);m[3].metric("成交名义金额",f"USD {notionals.sum():,.2f}")
+        st.dataframe(spot_fills.assign(成交时间UTC=pd.to_datetime(spot_fills.time_ms,unit="ms",utc=True).astype(str),买卖方向=spot_fills.side.map({"B":"买入","A":"卖出"}),名义金额USD=notionals)[["成交时间UTC","coin","买卖方向","px","sz","名义金额USD","fee","fee_token"]].rename(columns={"coin":"现货交易对","px":"成交价格","sz":"成交数量","fee":"手续费","fee_token":"手续费币种"}),use_container_width=True,hide_index=True)
+        return
+    if cyc.empty:
+        if market_view=="全部市场" and not spot_fills.empty:
+            st.info("现货成交已采集，但现货收益率/胜率尚未按成本基础核算；当前没有可统计的永续交易周期。")
+        else: st.info("当前市场筛选下暂无交易周期。")
+        return
+    if market_view=="全部市场" and not spot_fills.empty:
+        st.caption(f"另有 {len(spot_fills)} 笔现货成交（未混入永续周期盈亏统计），请在「现货」筛选中单独查看。")
     cyc=cyc.copy();cyc["net"]=pd.to_numeric(cyc.realized_pnl,errors="coerce").fillna(0)-pd.to_numeric(cyc.fees,errors="coerce").fillna(0)
     closed=cyc[cyc.status=="CLOSED"].copy();wins=closed[closed.net>0];loss=closed[closed.net<0]
     pf=wins.net.sum()/abs(loss.net.sum()) if len(loss) and abs(loss.net.sum())>0 else None

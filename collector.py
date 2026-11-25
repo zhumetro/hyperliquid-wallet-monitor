@@ -138,9 +138,13 @@ class UserFillsSocket(threading.Thread):
             self.stop_event.wait(3)
 def run():
     (ROOT/'logs').mkdir(exist_ok=True);init_db(DB_PATH);seed_csv_once();client=Client();notifier=DingTalkNotificationWorker();notifier.start();ws=UserFillsSocket();ws.start()
-    spot_meta=client.spot_meta()
+    try:
+        spot_meta=client.spot_meta()
         for pair in spot_meta.get('universe',[]) or []: save_spot_market(DB_PATH,pair)
-        lookback=int(CFG.get('initial_history_days',30))*86400000;poll=int(CFG.get('poll_interval_seconds',60))*1000;snap_iv=int(CFG.get('snapshot_interval_seconds',300))*1000;ledger_iv=int(CFG.get('ledger_interval_seconds',600))*1000
+    except Exception as e:
+        log.exception('Spot metadata collection failed: %s',e)
+        set_status(DB_PATH,'spot_metadata_error',str(e))
+    lookback=int(CFG.get('initial_history_days',30))*86400000;poll=int(CFG.get('poll_interval_seconds',60))*1000;snap_iv=int(CFG.get('snapshot_interval_seconds',300))*1000;ledger_iv=int(CFG.get('ledger_interval_seconds',600))*1000
     try:
         while True:
             started=time.time();wallets=list_wallets(DB_PATH,True);set_status(DB_PATH,'collector_status','Running');set_status(DB_PATH,'enabled_wallet_count',len(wallets))

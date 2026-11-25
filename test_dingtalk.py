@@ -45,6 +45,18 @@ class DingTalkMessageTests(unittest.TestCase):
         self.assertIn("成交前仓位：未知", message)
         self.assertIn("成交后仓位：未知", message)
 
+    def test_unknown_side_does_not_infer_position_action(self):
+        title, message = fill_markdown({
+            "coin": "BTC",
+            "side": "UNKNOWN",
+            "startPosition": "1",
+            "sz": "0.2",
+            "px": "90000",
+            "time": int(time.time() * 1000),
+        })
+        self.assertIn("仓位变化待核验", title)
+        self.assertIn("成交后仓位：未知", message)
+
     def test_fill_message_distinguishes_sell_from_position_action(self):
         title, message = fill_markdown({
             "coin": "xyz:SOXL",
@@ -81,7 +93,7 @@ class DingTalkDatabaseTests(unittest.TestCase):
         self.assertTrue(list_wallets(self.db)[0]["notify_enabled"])
         fill = {
             "coin": "BTC",
-            "time": 1790000000000,
+            "time": int(time.time() * 1000),
             "tid": "123",
             "oid": "456",
             "side": "B",

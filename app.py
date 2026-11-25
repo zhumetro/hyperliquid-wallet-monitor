@@ -213,7 +213,6 @@ def analysis_page(address,selected_coin):
     st.subheader("交易分析")
     st.caption("按所选市场分类统计；合约周期净盈亏 = 已实现盈亏 − 手续费，尚未分摊资金费。")
     market_view=analysis_market
-    market_labels={"ALL":"全部市场","SPOT":"Spot 资产","MAIN":"主站合约","HIP3":"HIP-3 合约"}
     where,params=scope(address,selected_coin)
     if market_view=="MAIN": where.append("dex=''")
     elif market_view=="HIP3": where.append("dex<>''")
@@ -224,11 +223,11 @@ def analysis_page(address,selected_coin):
     if selected_coin!="全部合约" and not spot_fills.empty: spot_fills=spot_fills[spot_fills.coin==selected_coin]
     if market_view=="SPOT":
         st.info("Spot 资产交易不属于带杠杆的多空持仓周期。下面展示真实成交活动；在完整处理历史转账、成本基础和手续费币种前，不把成交量冒充已实现盈亏、胜率或 ROE。")
-        if spot_fills.empty: st.info("当前筛选下没有现货成交。");return
+        if spot_fills.empty: st.info("当前筛选下没有 Spot 成交。");return
         notionals=pd.to_numeric(spot_fills.px,errors="coerce").fillna(0)*pd.to_numeric(spot_fills.sz,errors="coerce").fillna(0)
         buys=int((spot_fills.side=="B").sum()); sells=int((spot_fills.side=="A").sum())
         m=st.columns(4);m[0].metric("Spot 成交笔数",len(spot_fills));m[1].metric("买入笔数",buys);m[2].metric("卖出笔数",sells);m[3].metric("成交名义金额",f"USD {notionals.sum():,.2f}")
-        st.dataframe(spot_fills.assign(成交时间UTC=pd.to_datetime(spot_fills.time_ms,unit="ms",utc=True).astype(str),买卖方向=spot_fills.side.map({"B":"买入","A":"卖出"}),名义金额USD=notionals)[["成交时间UTC","coin","买卖方向","px","sz","名义金额USD","fee","fee_token"]].rename(columns={"coin":"现货交易对","px":"成交价格","sz":"成交数量","fee":"手续费","fee_token":"手续费币种"}),use_container_width=True,hide_index=True)
+        st.dataframe(spot_fills.assign(成交时间UTC=pd.to_datetime(spot_fills.time_ms,unit="ms",utc=True).astype(str),买卖方向=spot_fills.side.map({"B":"买入","A":"卖出"}),名义金额USD=notionals)[["成交时间UTC","coin","买卖方向","px","sz","名义金额USD","fee","fee_token"]].rename(columns={"coin":"Spot 交易对","px":"成交价格","sz":"成交数量","fee":"手续费","fee_token":"手续费币种"}),use_container_width=True,hide_index=True)
         return
     if cyc.empty:
         if market_view=="ALL" and not spot_fills.empty:

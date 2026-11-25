@@ -102,7 +102,7 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
         lines.append(f"> DEX：{dex}")
     lines.extend([
         f"> 买卖方向：**{side_label}**",
-        f"> {"资产变化" if is_spot else "仓位动作"}：**{action}**",
+        f"> {'资产变化' if is_spot else '仓位动作'}：**{action}**",
         f"> 成交价格：{px:,.8g}",
         f"> 成交数量：{size:,.8g}",
         f"> 成交金额：${notional:,.2f}",

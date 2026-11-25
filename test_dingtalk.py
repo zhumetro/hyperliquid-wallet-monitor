@@ -18,6 +18,7 @@ from db import (
     set_dingtalk_setting,
     set_wallet_notify,
     connect,
+    save_spot_snapshot,
 )
 from dingtalk import fill_markdown, signed_webhook
 
@@ -140,6 +141,40 @@ class DingTalkDatabaseTests(unittest.TestCase):
         job = next_notification(self.db)
         self.assertEqual(job["kind"], "batch")
         self.assertEqual(len(__import__("json").loads(job["payloads"])), 2)
+
+
+class MarketTypeStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.tmp.name) / "market-types.db")
+        init_db(self.db)
+        self.address = "0x" + "5" * 40
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fill_market_types_are_distinguished(self):
+        spot = {"coin": "@182", "time": 1000, "tid": "s1", "side": "B", "px": "3600", "sz": "0.1"}
+        native = {"coin": "BTC", "time": 1001, "tid": "p1", "side": "B", "px": "90000", "sz": "0.01"}
+        hip3 = {"coin": "xyz:SOXL", "time": 1002, "tid": "h1", "side": "B", "px": "35", "sz": "1"}
+        save_fill(self.db, self.address, "", spot)
+        save_fill(self.db, self.address, "", native)
+        save_fill(self.db, self.address, "xyz", hip3)
+        with connect(self.db) as db:
+            rows = db.execute("SELECT coin,market_type FROM fills ORDER BY time_ms").fetchall()
+        self.assertEqual([(r["coin"], r["market_type"]) for r in rows], [
+            ("@182", "SPOT"), ("BTC", "PERP"), ("xyz:SOXL", "HIP3_PERP")
+        ])
+
+    def test_spot_balance_snapshots_preserve_zero_rows(self):
+        save_spot_snapshot(self.db, self.address, {"balances": [
+            {"coin": "XAUT0", "token": 297, "total": "1.25", "hold": "0", "entryNtl": "4500"}
+        ]}, 1000)
+        save_spot_snapshot(self.db, self.address, {"balances": []}, 2000)
+        with connect(self.db) as db:
+            row = db.execute("SELECT total,time_ms FROM spot_snapshots ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(float(row["total"]), 0.0)
+        self.assertEqual(int(row["time_ms"]), 2000)
 
 
 if __name__ == "__main__":

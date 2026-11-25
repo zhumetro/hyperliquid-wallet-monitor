@@ -5,7 +5,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from typing import Any
 import requests,websocket
-from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification
+from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification,save_spot_market,save_spot_snapshot
 from dingtalk import fill_markdown,batch_markdown,send_markdown
 ROOT=Path(__file__).resolve().parent
 CFG=json.loads((ROOT/'config.json').read_text(encoding='utf-8'))
@@ -40,6 +40,12 @@ class Client:
         d=self.info(p); return d if isinstance(d,dict) else {}
     def dexes(self):
         d=self.info({'type':'perpDexs'}); return list(dict.fromkeys(['']+[str(x['name']) for x in d if isinstance(x,dict) and x.get('name')])) if isinstance(d,list) else ['']
+    def spot_state(self,address):
+        d=self.info({'type':'spotClearinghouseState','user':address})
+        return d if isinstance(d,dict) else {}
+    def spot_meta(self):
+        d=self.info({'type':'spotMeta'})
+        return d if isinstance(d,dict) else {}
     def ledger(self,address,start):
         d=self.info({'type':'userNonFundingLedgerUpdates','user':address,'startTime':max(0,start),'endTime':int(time.time()*1000)}); return d if isinstance(d,list) else []
 def seed_csv_once():
@@ -132,6 +138,12 @@ class UserFillsSocket(threading.Thread):
             self.stop_event.wait(3)
 def run():
     (ROOT/'logs').mkdir(exist_ok=True);init_db(DB_PATH);seed_csv_once();client=Client();notifier=DingTalkNotificationWorker();notifier.start();ws=UserFillsSocket();ws.start()
+    try:
+        spot_meta=client.spot_meta()
+        for pair in spot_meta.get('universe',[]) or []: save_spot_market(DB_PATH,pair)
+    except Exception as e:
+        log.exception('Spot metadata collection failed: %s',e)
+        set_status(DB_PATH,'spot_metadata_error',str(e))
     lookback=int(CFG.get('initial_history_days',30))*86400000;poll=int(CFG.get('poll_interval_seconds',60))*1000;snap_iv=int(CFG.get('snapshot_interval_seconds',300))*1000;ledger_iv=int(CFG.get('ledger_interval_seconds',600))*1000
     try:
         while True:
@@ -147,6 +159,10 @@ def run():
                         if inserted or now-dc['last_snapshot_ms']>=snap_iv:
                             state=client.state(a,dex)
                             if state:save_snapshot(DB_PATH,a,dex,state,now);update_cursor(DB_PATH,a,dex,last_snapshot_ms=now)
+                    sc=get_cursor(DB_PATH,a,'__SPOT__')
+                    if inserted or now-sc['last_snapshot_ms']>=snap_iv:
+                        spot=client.spot_state(a)
+                        if spot:save_spot_snapshot(DB_PATH,a,spot,now);update_cursor(DB_PATH,a,'__SPOT__',last_snapshot_ms=now)
                     lc=get_cursor(DB_PATH,a,'')
                     if now-lc['last_ledger_poll_ms']>=ledger_iv:
                         ls=lc['last_ledger_poll_ms']-2000 if lc['last_ledger_poll_ms'] else now-lookback

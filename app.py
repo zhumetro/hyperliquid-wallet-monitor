@@ -70,6 +70,14 @@ st.sidebar.divider()
 workspace_pages=["全局总览","钱包概览","持仓与交易","交易分析","风险分析","实时交易","钉钉通知","钱包管理","账户与数据","系统状态"]
 page=st.sidebar.selectbox("工作区",workspace_pages,index=workspace_pages.index(st.session_state.get("v23_active_page","全局总览")) if st.session_state.get("v23_active_page","全局总览") in workspace_pages else 0,key="v24_workspace")
 st.session_state["v23_active_page"]=page
+trade_market="SPOT"
+if page=="持仓与交易":
+    trade_market=st.sidebar.selectbox("市场分类",["Spot 资产","主站合约","HIP-3 合约"],key="v25_trade_market")
+    trade_market={"Spot 资产":"SPOT","主站合约":"MAIN","HIP-3 合约":"HIP3"}[trade_market]
+analysis_market="全部市场"
+if page=="交易分析":
+    analysis_market=st.sidebar.selectbox("分析范围",["全部市场","Spot 资产","主站合约","HIP-3 合约"],key="v25_analysis_market")
+    analysis_market={"全部市场":"ALL","Spot 资产":"SPOT","主站合约":"MAIN","HIP-3 合约":"HIP3"}[analysis_market]
 coin="全部合约"
 if wallet:
     cdf=q("SELECT DISTINCT coin FROM fills WHERE address=? ORDER BY coin",(wallet["address"],))
@@ -163,81 +171,72 @@ def live_page(address=None,selected_coin="全部合约"):
                     try:st.json(json.loads(raw.iloc[0]))
                     except (ValueError,TypeError):st.code(str(raw.iloc[0]))
     panel()
-def market_trade_page(address,selected_coin):
-    st.subheader("持仓与交易")
-    st.caption("按市场类型分开展示最新持仓与历史成交。现货余额来自 spotClearinghouseState；永续仓位来自 clearinghouseState。")
-    spot_names={int(x.pair_index):x.name for x in q("SELECT pair_index,name FROM spot_markets").itertuples()} if not q("SELECT name FROM sqlite_master WHERE type='table' AND name='spot_markets'").empty else {}
-    fills=q("SELECT * FROM fills WHERE address=? ORDER BY time_ms DESC,id DESC",(address,))
-    if selected_coin!="全部合约" and not fills.empty:
-        fills=fills[(fills.coin==selected_coin)|(fills.coin.map(lambda x:spot_names.get(int(str(x)[1:]),"") if str(x).startswith("@") and str(x)[1:].isdigit() else "")==selected_coin)]
-    pos=q("""SELECT p.* FROM positions p WHERE p.address=? AND p.id IN
-        (SELECT MAX(id) FROM positions WHERE address=? GROUP BY dex,coin)
-        ORDER BY ABS(COALESCE(p.position_value,0)) DESC""",(address,address))
-    if not pos.empty: pos=pos[pd.to_numeric(pos.szi,errors="coerce").fillna(0).abs()>EPS]
+def spot_trade_page(address,selected_coin):
+    st.subheader("Spot 资产与交易")
+    st.caption("按交易对查看当前资产余额和历史成交；Spot 买卖不套用合约的开仓、加仓、平仓周期模型。")
+    table=q("SELECT name FROM sqlite_master WHERE type='table' AND name='spot_markets'")
+    spot_names={int(x.pair_index):x.name for x in q("SELECT pair_index,name FROM spot_markets").itertuples()} if not table.empty else {}
     spot=q("""SELECT s.* FROM spot_snapshots s WHERE s.address=? AND s.id IN
         (SELECT MAX(id) FROM spot_snapshots WHERE address=? GROUP BY coin)
         ORDER BY ABS(COALESCE(s.total,0)) DESC""",(address,address))
-    if not spot.empty: spot=spot[pd.to_numeric(spot.total,errors="coerce").fillna(0).abs()>EPS]
-    def history(market_type):
-        d=fills[fills.market_type==market_type].copy() if not fills.empty else pd.DataFrame()
-        if d.empty:
-            st.info("暂无该市场类型的历史成交。")
-            return
-        if market_type=="SPOT":
-            d["交易对"]=d.coin.map(lambda x:spot_names.get(int(str(x)[1:]),x) if str(x).startswith("@") and str(x)[1:].isdigit() else x)
-            d["操作"]=d.side.map({"B":"买入","A":"卖出"}).fillna(d.side)
-            cols={"time_ms":"成交时间戳 UTC","交易对":"交易对","操作":"买卖方向","px":"成交价格","sz":"成交数量","fee":"手续费","fee_token":"手续费币种"}
-            d["成交时间戳 UTC"]=pd.to_datetime(d.time_ms,unit="ms",utc=True).astype(str)
-            st.dataframe(d[list(cols)].rename(columns=cols),use_container_width=True,hide_index=True)
-        else:
-            d=fills_frame(d)
-            d["成交时间 UTC"]=pd.to_datetime(d.time_ms,unit="ms",utc=True).astype(str)
-            st.dataframe(d[["成交时间 UTC","dex","coin","action","side_label","px","sz","closed_pnl","fee","start_position","end_position"]].rename(columns={"dex":"DEX","coin":"合约","action":"行为","side_label":"买卖方向","px":"价格","sz":"数量","closed_pnl":"已实现盈亏","fee":"手续费","start_position":"成交前仓位","end_position":"成交后仓位"}),use_container_width=True,hide_index=True)
-    with st.expander("现货持仓与历史成交",expanded=True):
-        if spot.empty: st.info("当前没有采集到非零现货余额。")
-        else:
-            st.dataframe(spot[["coin","total","hold","entry_ntl","time_ms"]].rename(columns={"coin":"资产","total":"持有总量","hold":"挂单冻结量","entry_ntl":"交易所成本名义值","time_ms":"快照时间戳"}),use_container_width=True,hide_index=True)
-        history("SPOT")
-        st.caption("现货成本和收益需结合完整的历史转入/转出、买卖成交及手续费币种核算；本页暂不把现货买入误算成永续开仓周期。")
-    with st.expander("主站永续（期货）持仓与历史成交",expanded=False):
-        native=pos[pos.dex.fillna("")==""] if not pos.empty else pd.DataFrame()
-        if native.empty: st.info("当前没有主站永续非零仓位。")
-        else: st.dataframe(native[["coin","szi","entry_px","position_value","margin_used","leverage_setting","leverage_type","liquidation_px","return_on_equity","time_ms"]].rename(columns={"coin":"合约","szi":"数量","entry_px":"开仓均价","position_value":"名义价值 USD","margin_used":"占用保证金 USD","leverage_setting":"杠杆","leverage_type":"保证金模式","liquidation_px":"强平价格","return_on_equity":"ROE","time_ms":"快照时间戳"}),use_container_width=True,hide_index=True)
-        history("PERP")
-    with st.expander("HIP-3 合约持仓与历史成交",expanded=False):
-        hip=pos[pos.dex.fillna("")!=""] if not pos.empty else pd.DataFrame()
-        if hip.empty: st.info("当前没有 HIP-3 非零仓位。")
-        else: st.dataframe(hip[["dex","coin","szi","entry_px","position_value","margin_used","leverage_setting","leverage_type","liquidation_px","return_on_equity","time_ms"]].rename(columns={"dex":"DEX","coin":"合约","szi":"数量","entry_px":"开仓均价","position_value":"名义价值 USD","margin_used":"占用保证金 USD","leverage_setting":"杠杆","leverage_type":"保证金模式","liquidation_px":"强平价格","return_on_equity":"ROE","time_ms":"快照时间戳"}),use_container_width=True,hide_index=True)
-        history("HIP3_PERP")
-    st.caption("全部成交仍保存在统一 fills 数据表中，并通过 market_type 区分；市场筛选不会改变原始成交。")
+    if not spot.empty:
+        spot=spot[pd.to_numeric(spot.total,errors="coerce").fillna(0).abs()>EPS].copy()
+        spot["资产"]=spot.coin.map(lambda x:spot_names.get(int(str(x)[1:]),x) if str(x).startswith("@") and str(x)[1:].isdigit() else x)
+        if selected_coin!="全部合约":
+            spot=spot[(spot["资产"]==selected_coin)|(spot.coin==selected_coin)]
+    st.markdown("#### 当前资产")
+    if spot.empty:
+        st.info("当前没有采集到非零 Spot 资产余额。")
+    else:
+        st.dataframe(spot[["资产","total","hold","entry_ntl","time_ms"]].rename(columns={
+            "total":"持有总量","hold":"挂单冻结量","entry_ntl":"交易所成本名义值","time_ms":"快照时间 UTC"
+        }),use_container_width=True,hide_index=True)
+    st.markdown("#### 历史成交")
+    fills=q("SELECT * FROM fills WHERE address=? AND market_type='SPOT' ORDER BY time_ms DESC,id DESC",(address,))
+    if not fills.empty:
+        fills=fills.copy()
+        fills["交易对"]=fills.coin.map(lambda x:spot_names.get(int(str(x)[1:]),x) if str(x).startswith("@") and str(x)[1:].isdigit() else x)
+        if selected_coin!="全部合约":
+            fills=fills[(fills["交易对"]==selected_coin)|(fills.coin==selected_coin)]
+    if fills.empty:
+        st.info("当前筛选下暂无 Spot 历史成交。")
+    else:
+        fills["成交时间 UTC"]=pd.to_datetime(fills.time_ms,unit="ms",utc=True).astype(str)
+        fills["买卖方向"]=fills.side.map({"B":"买入","A":"卖出"}).fillna(fills.side)
+        fills["成交名义金额"]=pd.to_numeric(fills.px,errors="coerce").fillna(0)*pd.to_numeric(fills.sz,errors="coerce").fillna(0)
+        st.dataframe(fills[["成交时间 UTC","交易对","买卖方向","px","sz","成交名义金额","fee","fee_token"]].rename(columns={
+            "px":"成交价格","sz":"成交数量","fee":"手续费","fee_token":"手续费币种"
+        }),use_container_width=True,hide_index=True,height=420)
+    st.caption("Spot 资产成本和收益需要结合历史转入/转出、买卖成交及手续费币种核算；在成本基础完整前，不展示未经核实的收益率或胜率。")
 
 def analysis_page(address,selected_coin):
     st.subheader("交易分析")
-    st.caption("选择市场类型后，按相同市场口径统计；永续周期净盈亏 = 已实现盈亏 − 手续费，尚未分摊资金费。")
-    market_view=st.selectbox("市场类型",["全部市场","现货","主站永续（期货）","HIP-3 永续合约"],key="v24_analysis_market")
+    st.caption("按所选市场分类统计；合约周期净盈亏 = 已实现盈亏 − 手续费，尚未分摊资金费。")
+    market_view=analysis_market
+    market_labels={"ALL":"全部市场","SPOT":"Spot 资产","MAIN":"主站合约","HIP3":"HIP-3 合约"}
     where,params=scope(address,selected_coin)
-    if market_view=="主站永续（期货）": where.append("dex=''")
-    elif market_view=="HIP-3 永续合约": where.append("dex<>''")
+    if market_view=="MAIN": where.append("dex=''")
+    elif market_view=="HIP3": where.append("dex<>''")
     sql="SELECT * FROM trade_cycles"
     if where:sql+=" WHERE "+" AND ".join(where)
     sql+=" ORDER BY COALESCE(end_time_ms,start_time_ms),id";cyc=q(sql,params)
     spot_fills=q("SELECT * FROM fills WHERE address=? AND market_type='SPOT' ORDER BY time_ms,id",(address,))
     if selected_coin!="全部合约" and not spot_fills.empty: spot_fills=spot_fills[spot_fills.coin==selected_coin]
-    if market_view=="现货":
-        st.info("现货不是带杠杆的多空持仓周期。下面先展示真实现货成交活动；在完整处理历史转账、成本基础和手续费币种前，不把现货成交量冒充已实现盈亏、胜率或 ROE。")
+    if market_view=="SPOT":
+        st.info("Spot 资产交易不属于带杠杆的多空持仓周期。下面展示真实成交活动；在完整处理历史转账、成本基础和手续费币种前，不把成交量冒充已实现盈亏、胜率或 ROE。")
         if spot_fills.empty: st.info("当前筛选下没有现货成交。");return
         notionals=pd.to_numeric(spot_fills.px,errors="coerce").fillna(0)*pd.to_numeric(spot_fills.sz,errors="coerce").fillna(0)
         buys=int((spot_fills.side=="B").sum()); sells=int((spot_fills.side=="A").sum())
-        m=st.columns(4);m[0].metric("现货成交笔数",len(spot_fills));m[1].metric("买入笔数",buys);m[2].metric("卖出笔数",sells);m[3].metric("成交名义金额",f"USD {notionals.sum():,.2f}")
+        m=st.columns(4);m[0].metric("Spot 成交笔数",len(spot_fills));m[1].metric("买入笔数",buys);m[2].metric("卖出笔数",sells);m[3].metric("成交名义金额",f"USD {notionals.sum():,.2f}")
         st.dataframe(spot_fills.assign(成交时间UTC=pd.to_datetime(spot_fills.time_ms,unit="ms",utc=True).astype(str),买卖方向=spot_fills.side.map({"B":"买入","A":"卖出"}),名义金额USD=notionals)[["成交时间UTC","coin","买卖方向","px","sz","名义金额USD","fee","fee_token"]].rename(columns={"coin":"现货交易对","px":"成交价格","sz":"成交数量","fee":"手续费","fee_token":"手续费币种"}),use_container_width=True,hide_index=True)
         return
     if cyc.empty:
-        if market_view=="全部市场" and not spot_fills.empty:
-            st.info("现货成交已采集，但现货收益率/胜率尚未按成本基础核算；当前没有可统计的永续交易周期。")
+        if market_view=="ALL" and not spot_fills.empty:
+            st.info("Spot 成交已采集，但收益率/胜率尚未按成本基础核算；当前没有可统计的合约交易周期。")
         else: st.info("当前市场筛选下暂无交易周期。")
         return
-    if market_view=="全部市场" and not spot_fills.empty:
-        st.caption(f"另有 {len(spot_fills)} 笔现货成交（未混入永续周期盈亏统计），请在「现货」筛选中单独查看。")
+    if market_view=="ALL" and not spot_fills.empty:
+        st.caption(f"另有 {len(spot_fills)} 笔 Spot 成交（未混入合约周期盈亏统计），请在「Spot 资产」分类中单独查看。")
     cyc=cyc.copy();cyc["net"]=pd.to_numeric(cyc.realized_pnl,errors="coerce").fillna(0)-pd.to_numeric(cyc.fees,errors="coerce").fillna(0)
     closed=cyc[cyc.status=="CLOSED"].copy();wins=closed[closed.net>0];loss=closed[closed.net<0]
     pf=wins.net.sum()/abs(loss.net.sum()) if len(loss) and abs(loss.net.sum())>0 else None
@@ -253,17 +252,21 @@ def analysis_page(address,selected_coin):
     st.subheader("完整交易周期明细");st.dataframe(v[cols],use_container_width=True,hide_index=True,height=420)
     st.warning("周期重建依赖历史成交完整性和 startPosition。监控开始时已有持仓、历史成交缺失或仓位断点，都会影响周期均价与盈亏归属。请检查重建备注。")
 
-def trade_page(address,selected_coin):
+def perp_trade_page(address,selected_coin,market_scope):
     st.subheader("持仓与交易")
     st.caption("按完整交易周期合并展示：一次开仓至仓位完全归零为一组；组内加仓、减仓等成交收纳在下拉明细中。")
     pos=q("""SELECT p.* FROM positions p
         WHERE p.address=? AND p.id IN (
             SELECT MAX(id) FROM positions WHERE address=? GROUP BY dex,coin
         ) ORDER BY ABS(COALESCE(p.position_value,0)) DESC""",(address,address))
+    if market_scope=="MAIN" and not pos.empty:pos=pos[pos.dex.fillna("")==""]
+    elif market_scope=="HIP3" and not pos.empty:pos=pos[pos.dex.fillna("")!=""]
     if selected_coin!="全部合约" and not pos.empty:pos=pos[pos.coin==selected_coin]
     if not pos.empty:
         pos=pos[pd.to_numeric(pos.szi,errors="coerce").fillna(0).abs()>EPS].copy()
     cyc=q("SELECT * FROM trade_cycles WHERE address=? ORDER BY start_time_ms,id",(address,))
+    if market_scope=="MAIN" and not cyc.empty:cyc=cyc[cyc.dex.fillna("")==""]
+    elif market_scope=="HIP3" and not cyc.empty:cyc=cyc[cyc.dex.fillna("")!=""]
     if selected_coin!="全部合约" and not cyc.empty:cyc=cyc[cyc.coin==selected_coin]
     if not cyc.empty:
         cyc["net"]=pd.to_numeric(cyc.realized_pnl,errors="coerce").fillna(0)-pd.to_numeric(cyc.fees,errors="coerce").fillna(0)
@@ -509,7 +512,9 @@ elif page=="钱包管理":wallet_admin()
 elif page=="钉钉通知":dingtalk_page()
 elif wallet is None:header("尚未添加钱包","请先在钱包管理中添加一个地址。");wallet_admin()
 elif page=="钱包概览":wallet_home(wallet)
-elif page=="持仓与交易":market_trade_page(wallet["address"],coin)
+elif page=="持仓与交易":
+    if trade_market=="SPOT":spot_trade_page(wallet["address"],coin)
+    else:perp_trade_page(wallet["address"],coin,trade_market)
 elif page=="实时交易":live_page(wallet["address"],coin)
 elif page=="交易分析":analysis_page(wallet["address"],coin)
 elif page=="风险分析":risk_page(wallet["address"],coin)

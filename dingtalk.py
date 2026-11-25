@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import time
 from datetime import datetime, timezone
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 
@@ -17,7 +17,7 @@ def signed_webhook(webhook: str, secret: str = "") -> str:
     timestamp = str(int(time.time() * 1000))
     string_to_sign = f"{timestamp}\n{secret}".encode("utf-8")
     digest = hmac.new(secret.encode("utf-8"), string_to_sign, hashlib.sha256).digest()
-    sign = quote(base64.b64encode(digest).decode("utf-8"), safe="")
+    sign = base64.b64encode(digest).decode("utf-8")
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     query.update({"timestamp": timestamp, "sign": sign})
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))

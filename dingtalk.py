@@ -38,6 +38,8 @@ def send_markdown(webhook: str, secret: str, title: str, markdown: str, timeout:
 
 
 def fill_markdown(fill: dict) -> tuple[str, str]:
+    coin = str(fill.get("coin") or "未知资产")
+    is_spot = coin.startswith("@") or "/" in coin
     side = str(fill.get("side") or "").upper()
     if side in ("B", "BUY"):
         side_label = "买入"
@@ -77,7 +79,8 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
             else "平空"
         )
 
-    coin = str(fill.get("coin") or "未知合约")
+    if is_spot:
+        action = "现货买入" if side in ("B", "BUY") else "现货卖出" if side in ("A", "SELL") else "现货成交待核验"
     wallet = str(fill.get("wallet_label") or fill.get("address", ""))
     address = str(fill.get("address") or "")
     wallet_text = f"{wallet}（{address[:8]}…{address[-6:]}）" if wallet else address
@@ -93,18 +96,18 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
     lines = [
         f"### Hyperliquid 交易提醒 · {coin} {side_label} · {action}",
         f"> 钱包：{wallet_text}",
-        f"> 合约：{coin}",
+        f"> 市场：现货交易对 {coin}" if is_spot else f"> 合约：{coin}",
     ]
     if dex:
         lines.append(f"> DEX：{dex}")
     lines.extend([
         f"> 买卖方向：**{side_label}**",
-        f"> 仓位动作：**{action}**",
+        f"> {"资产变化" if is_spot else "仓位动作"}：**{action}**",
         f"> 成交价格：{px:,.8g}",
         f"> 成交数量：{size:,.8g}",
         f"> 成交金额：${notional:,.2f}",
-        f"> 成交前仓位：{before:,.8g}" if before is not None else "> 成交前仓位：未知",
-        f"> 成交后仓位：{after:,.8g}" if after is not None else "> 成交后仓位：未知",
+        f"> 成交前持有量：{before:,.8g}" if is_spot and before is not None else f"> 成交前仓位：{before:,.8g}" if before is not None else "> 成交前数量：未知" if is_spot else "> 成交前仓位：未知",
+        f"> 成交后持有量：{after:,.8g}" if is_spot and after is not None else f"> 成交后仓位：{after:,.8g}" if after is not None else "> 成交后数量：未知" if is_spot else "> 成交后仓位：未知",
         f"> 成交时间：{time_text}",
     ])
     title = f"{coin} {side_label} · {action}"

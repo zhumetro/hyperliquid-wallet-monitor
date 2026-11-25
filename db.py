@@ -42,6 +42,7 @@ def init_db(db_path: str):
         c.execute("UPDATE fills SET market_type='SPOT' WHERE coin LIKE '@%' OR coin LIKE '%/%'")
         c.execute("UPDATE fills SET market_type='HIP3_PERP' WHERE dex<>'' AND market_type<>'SPOT'")
         c.execute("UPDATE fills SET market_type='PERP' WHERE dex='' AND market_type<>'SPOT'")
+        c.execute("DELETE FROM trade_cycles WHERE EXISTS (SELECT 1 FROM fills f WHERE f.address=trade_cycles.address AND f.dex=trade_cycles.dex AND f.coin=trade_cycles.coin AND f.market_type='SPOT')")
 
 def set_status(db_path,key,value):
     with connect(db_path) as c: c.execute('INSERT INTO app_status(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP',(key,str(value)))

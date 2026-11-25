@@ -25,6 +25,10 @@ def fmt(v):
     try: return pd.to_datetime(int(v),unit="ms",utc=True).strftime("%Y-%m-%d %H:%M:%S UTC")
     except (TypeError,ValueError,OverflowError): return "—"
 def classify(r):
+    coin=str(r.get("coin") or "")
+    if coin.startswith("@") or "/" in coin:
+        side=str(r.get("side") or "").upper()
+        return "现货买入" if side in ("B","BUY") else "现货卖出" if side in ("A","SELL") else "现货成交待核验"
     d=str(r.get("dir") or "").lower(); before=after=None
     try:
         before=float(r.get("start_position")); size=abs(float(r.get("sz") or 0))

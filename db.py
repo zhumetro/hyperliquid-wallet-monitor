@@ -93,27 +93,28 @@ def save_fill(db_path,address,dex,f,notify=False):
                 fill_id=c.execute('SELECT last_insert_rowid()').fetchone()[0]
                 payload=dict(f);payload.update({'address':address.lower(),'dex':dex or '', 'wallet_label':wallet['label'] or ''})
                 c.execute('INSERT OR IGNORE INTO notification_outbox(fill_id,payload) VALUES(?,?)',(int(fill_id),json.dumps(payload,ensure_ascii=False)))
-                before=n(f.get('startPosition'))
-                size=abs(n(f.get('sz')) or 0)
-                side=str(f.get('side') or '').upper()
-                delta=size if side in ('B','BUY') else -size if side in ('A','SELL') else 0
-                after=(before+delta) if before is not None and side in ('B','BUY','A','SELL') else None
-                direction=('LONG' if after>1e-10 else 'SHORT' if after < -1e-10 else 'LONG' if before and before>0 else 'SHORT' if before and before<0 else 'UNKNOWN')
-                if before is None or after is None:
-                    phase='UNKNOWN'
-                elif abs(before)<1e-10 or before*after<0 or abs(after)>abs(before)+1e-10:
-                    phase='INCREASE'
-                else:
-                    phase='REDUCE'
-                direction=f'{direction}:{phase}'
-                now=time.time()
-                batch=c.execute("SELECT id,payloads FROM notification_batches WHERE address=? AND dex=? AND coin=? AND direction=? AND status='PENDING' AND updated_at>? ORDER BY id DESC LIMIT 1",(address.lower(),dex or '',str(f.get('coin','')),direction,now-10)).fetchone()
-                if batch:
-                    items=json.loads(batch['payloads']);items.append(payload)
-                    c.execute("UPDATE notification_batches SET payloads=?,updated_at=? WHERE id=?",(json.dumps(items,ensure_ascii=False),now,batch['id']))
-                else:
-                    batch_key='|'.join((address.lower(),dex or '',str(f.get('coin','')),direction,str(fill_id)))
-                    c.execute("INSERT OR IGNORE INTO notification_batches(batch_key,address,dex,coin,direction,payloads,updated_at) VALUES(?,?,?,?,?,?,?)",(batch_key,address.lower(),dex or '',str(f.get('coin','')),direction,json.dumps([payload],ensure_ascii=False),now))
+                if not (str(f.get('coin','')).startswith('@') or '/' in str(f.get('coin',''))):
+                    before=n(f.get('startPosition'))
+                    size=abs(n(f.get('sz')) or 0)
+                    side=str(f.get('side') or '').upper()
+                    delta=size if side in ('B','BUY') else -size if side in ('A','SELL') else 0
+                    after=(before+delta) if before is not None and side in ('B','BUY','A','SELL') else None
+                    direction=('LONG' if after>1e-10 else 'SHORT' if after < -1e-10 else 'LONG' if before and before>0 else 'SHORT' if before and before<0 else 'UNKNOWN')
+                    if before is None or after is None:
+                        phase='UNKNOWN'
+                    elif abs(before)<1e-10 or before*after<0 or abs(after)>abs(before)+1e-10:
+                        phase='INCREASE'
+                    else:
+                        phase='REDUCE'
+                    direction=f'{direction}:{phase}'
+                    now=time.time()
+                    batch=c.execute("SELECT id,payloads FROM notification_batches WHERE address=? AND dex=? AND coin=? AND direction=? AND status='PENDING' AND updated_at>? ORDER BY id DESC LIMIT 1",(address.lower(),dex or '',str(f.get('coin','')),direction,now-10)).fetchone()
+                    if batch:
+                        items=json.loads(batch['payloads']);items.append(payload)
+                        c.execute("UPDATE notification_batches SET payloads=?,updated_at=? WHERE id=?",(json.dumps(items,ensure_ascii=False),now,batch['id']))
+                    else:
+                        batch_key='|'.join((address.lower(),dex or '',str(f.get('coin','')),direction,str(fill_id)))
+                        c.execute("INSERT OR IGNORE INTO notification_batches(batch_key,address,dex,coin,direction,payloads,updated_at) VALUES(?,?,?,?,?,?,?)",(batch_key,address.lower(),dex or '',str(f.get('coin','')),direction,json.dumps([payload],ensure_ascii=False),now))
         return inserted
 def save_snapshot(db_path,address,dex,state,time_ms):
     def n(v):

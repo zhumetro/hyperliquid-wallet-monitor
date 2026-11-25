@@ -59,7 +59,11 @@ def next_notification(db_path):
             job=dict(r);job['kind']='fill';return job
         r=c.execute("SELECT * FROM notification_batches WHERE status='PENDING' AND updated_at<=? ORDER BY id LIMIT 1",(time.time()-10,)).fetchone()
         if r:
-            job=dict(r);job['kind']='batch';return job
+            job=dict(r)
+            if len(json.loads(job['payloads'])) < 2:
+                c.execute("UPDATE notification_batches SET status='SENT',sent_at=CURRENT_TIMESTAMP WHERE id=?",(job['id'],))
+                return None
+            job['kind']='batch';return job
         return None
 def finish_notification(db_path,job_id,error='',kind='fill'):
     table='notification_batches' if kind=='batch' else 'notification_outbox'
@@ -85,6 +89,13 @@ def save_fill(db_path,address,dex,f,notify=False):
                 delta=size if side in ('B','BUY') else -size if side in ('A','SELL') else 0
                 after=(before+delta) if before is not None and side in ('B','BUY','A','SELL') else None
                 direction=('LONG' if after>1e-10 else 'SHORT' if after < -1e-10 else 'LONG' if before and before>0 else 'SHORT' if before and before<0 else 'UNKNOWN')
+                if before is None or after is None:
+                    phase='UNKNOWN'
+                elif abs(before)<1e-10 or before*after<0 or abs(after)>abs(before)+1e-10:
+                    phase='INCREASE'
+                else:
+                    phase='REDUCE'
+                direction=f'{direction}:{phase}'
                 now=time.time()
                 batch=c.execute("SELECT id,payloads FROM notification_batches WHERE address=? AND dex=? AND coin=? AND direction=? AND status='PENDING' AND updated_at>? ORDER BY id DESC LIMIT 1",(address.lower(),dex or '',str(f.get('coin','')),direction,now-10)).fetchone()
                 if batch:

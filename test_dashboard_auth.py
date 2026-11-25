@@ -45,7 +45,7 @@ class DashboardAccessTests(unittest.TestCase):
         page.button[0].click().run()
         self.assertIn("不正确", page.error[0].value)
         self.assertFalse((self.root / "data" / "monitor.db").exists())
-        self.assertEqual(len(page.sidebar.radio), 0)
+        self.assertEqual(len(page.sidebar.selectbox), 0)
 
     def test_login_all_pages_expiry_and_logout(self):
         page = self.app()
@@ -53,9 +53,9 @@ class DashboardAccessTests(unittest.TestCase):
         page.button[0].click().run()
         self.assertEqual(len(page.exception), 0)
         self.assertTrue((self.root / "data" / "monitor.db").exists())
-        self.assertEqual(page.sidebar.radio[0].value, "全局总览")
-        for name in page.sidebar.radio[0].options:
-            page.sidebar.radio[0].set_value(name).run()
+        self.assertEqual(page.sidebar.selectbox[0].value, "全局总览")
+        for name in page.sidebar.selectbox[0].options:
+            page.sidebar.selectbox[0].set_value(name).run()
             self.assertEqual(len(page.exception), 0, name)
         page.sidebar.button[0].click().run()
         self.assertEqual(len(page.sidebar.radio), 0)

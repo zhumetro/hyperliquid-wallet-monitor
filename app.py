@@ -63,7 +63,21 @@ if wallets:
     wallet=next(w for w in wallets if w["address"]==chosen)
 else: wallet=None
 st.sidebar.divider()
-page=st.sidebar.radio("工作区",["全局总览","钱包概览","持仓与交易","交易分析","风险分析","实时交易","钱包管理","钉钉通知","账户与数据","系统状态"],key="v23_page")
+def _select_workspace_page(key):
+    st.session_state["v23_active_page"]=st.session_state[key]
+st.sidebar.markdown("**核心研究**")
+st.sidebar.radio("核心研究",["全局总览","钱包概览","持仓与交易","交易分析","风险分析"],
+    key="v23_core_page",label_visibility="collapsed",
+    on_change=_select_workspace_page,args=("v23_core_page",))
+st.sidebar.markdown("**实时监控与通知**")
+st.sidebar.radio("实时监控与通知",["实时交易","钉钉通知"],
+    key="v23_live_page",label_visibility="collapsed",
+    on_change=_select_workspace_page,args=("v23_live_page",))
+st.sidebar.markdown("**钱包与系统管理**")
+st.sidebar.radio("钱包与系统管理",["钱包管理","账户与数据","系统状态"],
+    key="v23_admin_page",label_visibility="collapsed",
+    on_change=_select_workspace_page,args=("v23_admin_page",))
+page=st.session_state.get("v23_active_page","全局总览")
 coin="全部合约"
 if wallet:
     cdf=q("SELECT DISTINCT coin FROM fills WHERE address=? ORDER BY coin",(wallet["address"],))

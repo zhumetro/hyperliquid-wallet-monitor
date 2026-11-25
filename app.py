@@ -63,21 +63,9 @@ if wallets:
     wallet=next(w for w in wallets if w["address"]==chosen)
 else: wallet=None
 st.sidebar.divider()
-def _select_workspace_page(key):
-    st.session_state["v23_active_page"]=st.session_state[key]
-st.sidebar.markdown("**核心研究**")
-st.sidebar.radio("核心研究",["全局总览","钱包概览","持仓与交易","交易分析","风险分析"],
-    key="v23_core_page",label_visibility="collapsed",
-    on_change=_select_workspace_page,args=("v23_core_page",))
-st.sidebar.markdown("**实时监控与通知**")
-st.sidebar.radio("实时监控与通知",["实时交易","钉钉通知"],
-    key="v23_live_page",label_visibility="collapsed",
-    on_change=_select_workspace_page,args=("v23_live_page",))
-st.sidebar.markdown("**钱包与系统管理**")
-st.sidebar.radio("钱包与系统管理",["钱包管理","账户与数据","系统状态"],
-    key="v23_admin_page",label_visibility="collapsed",
-    on_change=_select_workspace_page,args=("v23_admin_page",))
-page=st.session_state.get("v23_active_page","全局总览")
+workspace_pages=["全局总览","钱包概览","持仓与交易","交易分析","风险分析","实时交易","钉钉通知","钱包管理","账户与数据","系统状态"]
+page=st.sidebar.selectbox("工作区",workspace_pages,index=workspace_pages.index(st.session_state.get("v23_active_page","全局总览")) if st.session_state.get("v23_active_page","全局总览") in workspace_pages else 0,key="v24_workspace")
+st.session_state["v23_active_page"]=page
 coin="全部合约"
 if wallet:
     cdf=q("SELECT DISTINCT coin FROM fills WHERE address=? ORDER BY coin",(wallet["address"],))

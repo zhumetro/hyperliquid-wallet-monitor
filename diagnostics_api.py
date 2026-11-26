@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import hmac
+import hashlib
 import json
+import secrets
 import os
 import re
 import sqlite3
@@ -80,8 +82,55 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
         return connection
 
     def do_POST(self):
-        self.send_json(405, {"error": "read_only", "message": "Only GET is supported"})
-
+        if not self.authorized():
+            self.send_json(401, {"error": "unauthorized"})
+            return
+        parsed = urlparse(self.path)
+        if parsed.path == "/v1/share/revoke":
+            with self.server.share_lock:
+                self.server.share_tokens.clear()
+            self.send_json(200, {"revoked": True})
+            return
+        if parsed.path != "/v1/share/create":
+            self.send_json(405, {"error": "read_only", "message": "Only the local share-management endpoints accept POST"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 1 or length > 1024:
+                raise ValueError("invalid_body_size")
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            days = int(payload.get("days", 1))
+            ttl = int(payload.get("ttl_minutes", 30))
+            public_base = str(payload.get("public_base", "")).rstrip("/")
+            parsed_base = urlparse(public_base)
+            host = parsed_base.hostname or ""
+            if days not in (1, 7) or ttl < 5 or ttl > 30:
+                raise ValueError("invalid_share_options")
+            if (parsed_base.scheme != "https" or not host.endswith(".trycloudflare.com")
+                    or parsed_base.username or parsed_base.password or parsed_base.port
+                    or parsed_base.path or parsed_base.query or parsed_base.fragment):
+                raise ValueError("public_base_must_be_https_trycloudflare")
+        except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+            self.send_json(400, {"error": "invalid_share_request"})
+            return
+        now = time.time()
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("ascii")).hexdigest()
+        with self.server.share_lock:
+            self.server.share_tokens = {
+                key: value for key, value in self.server.share_tokens.items()
+                if value["expires_at"] > now and value["reads"] < 10
+            }
+            if len(self.server.share_tokens) >= 5:
+                self.send_json(429, {"error": "too_many_active_shares"})
+                return
+            self.server.share_tokens[token_hash] = {
+                "expires_at": now + ttl * 60, "days": days, "reads": 0
+            }
+        link = public_base + "/share/" + token
+        self.send_json(201, {"url": link, "expires_at_utc": datetime.fromtimestamp(now + ttl * 60, timezone.utc).isoformat(),
+                             "days": days, "max_reads": 10})
+        
     do_PUT = do_POST
     do_PATCH = do_POST
     do_DELETE = do_POST
@@ -114,11 +163,68 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
         found.sort(key=lambda item: item[0])
         return [{"time_utc": stamp.isoformat(), "line": line} for stamp, line in found[-limit:]]
 
+    def shared_bundle(self, token):
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = time.time()
+        with self.server.share_lock:
+            grant = self.server.share_tokens.get(token_hash)
+            if not grant or grant["expires_at"] <= now or grant["reads"] >= 10:
+                self.server.share_tokens.pop(token_hash, None)
+                self.send_json(404, {"error": "share_link_expired_or_invalid"})
+                return
+            grant["reads"] += 1
+            days = grant["days"]
+        try:
+            with closing(self.db()) as db:
+                status = {r["key"]: clean(r["value"]) for r in db.execute("SELECT key,value FROM app_status").fetchall()}
+                counts = {}
+                for table in ("wallets", "fills", "snapshots", "positions", "spot_snapshots",
+                              "trade_cycles", "ledger_updates", "notification_outbox", "notification_batches"):
+                    counts[table] = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                wallet_status = {}
+                for key, value in status.items():
+                    match = ADDRESS_KEY.match(key)
+                    if match:
+                        wallet_status.setdefault(match.group(1).lower(), {})[match.group(2)] = value
+                wallets = rows(db, "SELECT address,label,enabled,notify_enabled,added_at,updated_at FROM wallets ORDER BY added_at")
+                for wallet in wallets:
+                    wallet["collection"] = wallet_status.get(wallet["address"].lower(), {})
+                websocket = {k: v for k, v in status.items() if k.startswith("websocket_")}
+                notifications = {
+                    "status": {k: v for k, v in status.items() if k.startswith("dingtalk_")},
+                    "outbox": rows(db, "SELECT status,COUNT(*) AS count FROM notification_outbox GROUP BY status"),
+                    "batches": rows(db, "SELECT status,COUNT(*) AS count FROM notification_batches GROUP BY status"),
+                }
+                integrity = db.execute("PRAGMA quick_check").fetchone()[0]
+                database = {"integrity": integrity, "size_bytes": Path(self.server.db_path).stat().st_size}
+                payload = {
+                    "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "window_days": days,
+                    "status": {k: v for k, v in status.items() if k in SAFE_STATUS_KEYS},
+                    "wallets": wallets,
+                    "counts": counts,
+                    "websocket": websocket,
+                    "notifications": notifications,
+                    "database": database,
+                    "recent_logs": self.log_lines(days, False, 1000),
+                    "error_logs": self.log_lines(days, True, 1000),
+                }
+                self.send_json(200, payload)
+        except (sqlite3.Error, OSError):
+            self.send_json(503, {"error": "diagnostics_data_unavailable"})
+
     def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/share/"):
+            token = parsed.path[len("/share/"):]
+            if not token or "/" in token:
+                self.send_json(404, {"error": "not_found"})
+                return
+            self.shared_bundle(token)
+            return
         if not self.authorized():
             self.send_json(401, {"error": "unauthorized"})
             return
-        parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         try:
             days = int(query.get("days", ["1"])[0])
@@ -203,6 +309,8 @@ class DiagnosticsServer:
         self.httpd = ThreadingHTTPServer((host, int(port)), handler)
         self.httpd.daemon_threads = True
         self.httpd.token = self.token
+        self.httpd.share_tokens = {}
+        self.httpd.share_lock = threading.Lock()
         self.httpd.db_path = str(db_path)
         self.httpd.log_dir = Path(log_dir or Path(db_path).resolve().parent.parent / "logs")
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="diagnostics-api", daemon=True)

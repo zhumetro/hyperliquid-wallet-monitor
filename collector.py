@@ -5,7 +5,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from typing import Any
 import requests,websocket
-from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification,save_spot_market,save_spot_snapshot
+from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,get_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification,save_spot_market,save_spot_snapshot
 from dingtalk import fill_markdown,batch_markdown,send_markdown
 ROOT=Path(__file__).resolve().parent
 CFG=json.loads((ROOT/'config.json').read_text(encoding='utf-8'))
@@ -99,7 +99,7 @@ class DingTalkNotificationWorker(threading.Thread):
                 self.stop_event.wait(5)
 
 class UserFillsSocket(threading.Thread):
-    def __init__(self):super().__init__(daemon=True);self.stop_event=threading.Event();self.ws=None
+    def __init__(self):super().__init__(daemon=True);self.stop_event=threading.Event();self.ws=None;self.reconnect_count=int(get_status(DB_PATH).get('websocket_reconnect_count',0) or 0)
     def stop(self):
         self.stop_event.set()
         try:
@@ -112,6 +112,7 @@ class UserFillsSocket(threading.Thread):
             if not addresses:set_status(DB_PATH,'websocket_status','Waiting for enabled wallets');self.stop_event.wait(10);continue
             try:
                 self.ws=websocket.create_connection(WS_URL,timeout=20,enable_multithread=True)
+                set_status(DB_PATH,'websocket_last_connected_utc',datetime.now(timezone.utc).isoformat())
                 for a in addresses:self.ws.send(json.dumps({'method':'subscribe','subscription':{'type':'userFills','user':a}}))
                 set_status(DB_PATH,'websocket_status','Connected');self.ws.settimeout(5)
                 last_ping=time.monotonic()
@@ -122,6 +123,7 @@ class UserFillsSocket(threading.Thread):
                     try:raw=self.ws.recv()
                     except websocket.WebSocketTimeoutException:continue
                     if not raw:break
+                    set_status(DB_PATH,'websocket_last_any_message_utc',datetime.now(timezone.utc).isoformat())
                     msg=json.loads(raw);data=msg.get('data') or {}
                     if msg.get('channel')=='userFills':
                         a=str(data.get('user','')).lower()
@@ -129,7 +131,11 @@ class UserFillsSocket(threading.Thread):
                             _,n,_=persist_fills(a,data.get('fills',[]) or [])
                             if n:rebuild_trade_cycles(DB_PATH,a)
                             set_status(DB_PATH,'websocket_last_message_utc',datetime.now(timezone.utc).isoformat())
-            except Exception as e:log.warning('WebSocket reconnect: %s',e);set_status(DB_PATH,'websocket_status',f'Reconnecting: {e}')
+            except Exception as e:
+                self.reconnect_count+=1
+                set_status(DB_PATH,'websocket_reconnect_count',self.reconnect_count)
+                set_status(DB_PATH,'websocket_last_disconnect_reason',str(e)[:500])
+                log.warning('WebSocket reconnect: %s',e);set_status(DB_PATH,'websocket_status',f'Reconnecting: {e}')
             finally:
                 try:
                     if self.ws:self.ws.close()
@@ -138,6 +144,14 @@ class UserFillsSocket(threading.Thread):
             self.stop_event.wait(3)
 def run():
     (ROOT/'logs').mkdir(exist_ok=True);init_db(DB_PATH);seed_csv_once();client=Client();notifier=DingTalkNotificationWorker();notifier.start();ws=UserFillsSocket();ws.start()
+    diagnostics=None
+    try:
+        from diagnostics_api import DiagnosticsServer
+        diagnostics=DiagnosticsServer(DB_PATH,ROOT/'logs')
+        diagnostics.start()
+        if diagnostics.enabled:log.info('Read-only diagnostics API listening on loopback')
+    except Exception:
+        log.exception('Optional diagnostics API could not start; collector continues')
     try:
         spot_meta=client.spot_meta()
         for pair in spot_meta.get('universe',[]) or []: save_spot_market(DB_PATH,pair)
@@ -151,27 +165,41 @@ def run():
             try:
                 dexes=client.dexes() if CFG.get('monitor_all_perp_dexes',True) else ['']
                 for w in wallets:
-                    a=w['address'];now=int(time.time()*1000);cur=get_cursor(DB_PATH,a,'__ALL_FILLS__');start=cur['last_fill_time_ms']-2000 if cur['last_fill_time_ms'] else now-lookback
-                    got,inserted,max_fill= persist_fills(a,client.fills(a,start))
-                    update_cursor(DB_PATH,a,'__ALL_FILLS__',last_fill_time_ms=max(cur['last_fill_time_ms'],max_fill if got else now))
-                    for dex in dexes:
-                        dc=get_cursor(DB_PATH,a,dex)
-                        if inserted or now-dc['last_snapshot_ms']>=snap_iv:
-                            state=client.state(a,dex)
-                            if state:save_snapshot(DB_PATH,a,dex,state,now);update_cursor(DB_PATH,a,dex,last_snapshot_ms=now)
-                    sc=get_cursor(DB_PATH,a,'__SPOT__')
-                    if inserted or now-sc['last_snapshot_ms']>=snap_iv:
-                        spot=client.spot_state(a)
-                        if spot:save_spot_snapshot(DB_PATH,a,spot,now);update_cursor(DB_PATH,a,'__SPOT__',last_snapshot_ms=now)
-                    lc=get_cursor(DB_PATH,a,'')
-                    if now-lc['last_ledger_poll_ms']>=ledger_iv:
-                        ls=lc['last_ledger_poll_ms']-2000 if lc['last_ledger_poll_ms'] else now-lookback
-                        for ev in client.ledger(a,ls):save_ledger(DB_PATH,a,ev)
-                        update_cursor(DB_PATH,a,'',last_ledger_poll_ms=now)
-                    if inserted:rebuild_trade_cycles(DB_PATH,a)
+                    a=w['address']
+                    set_status(DB_PATH,f'wallet:{a}:poll_started_utc',datetime.now(timezone.utc).isoformat())
+                    try:
+                        now=int(time.time()*1000);cur=get_cursor(DB_PATH,a,'__ALL_FILLS__');start=cur['last_fill_time_ms']-2000 if cur['last_fill_time_ms'] else now-lookback
+                        got,inserted,max_fill= persist_fills(a,client.fills(a,start))
+                        update_cursor(DB_PATH,a,'__ALL_FILLS__',last_fill_time_ms=max(cur['last_fill_time_ms'],max_fill if got else now))
+                        for dex in dexes:
+                            dc=get_cursor(DB_PATH,a,dex)
+                            if inserted or now-dc['last_snapshot_ms']>=snap_iv:
+                                state=client.state(a,dex)
+                                if state:save_snapshot(DB_PATH,a,dex,state,now);update_cursor(DB_PATH,a,dex,last_snapshot_ms=now)
+                        sc=get_cursor(DB_PATH,a,'__SPOT__')
+                        if inserted or now-sc['last_snapshot_ms']>=snap_iv:
+                            spot=client.spot_state(a)
+                            if spot:save_spot_snapshot(DB_PATH,a,spot,now);update_cursor(DB_PATH,a,'__SPOT__',last_snapshot_ms=now)
+                        lc=get_cursor(DB_PATH,a,'')
+                        if now-lc['last_ledger_poll_ms']>=ledger_iv:
+                            ls=lc['last_ledger_poll_ms']-2000 if lc['last_ledger_poll_ms'] else now-lookback
+                            for ev in client.ledger(a,ls):save_ledger(DB_PATH,a,ev)
+                            update_cursor(DB_PATH,a,'',last_ledger_poll_ms=now)
+                        if inserted:rebuild_trade_cycles(DB_PATH,a)
+                        set_status(DB_PATH,f'wallet:{a}:last_success_utc',datetime.now(timezone.utc).isoformat())
+                        set_status(DB_PATH,f'wallet:{a}:last_error','')
+                        set_status(DB_PATH,f'wallet:{a}:last_fill_count',got)
+                        set_status(DB_PATH,f'wallet:{a}:inserted_fill_count',inserted)
+                    except Exception as wallet_error:
+                        set_status(DB_PATH,f'wallet:{a}:last_error',str(wallet_error)[:500])
+                        set_status(DB_PATH,f'wallet:{a}:last_failed_utc',datetime.now(timezone.utc).isoformat())
+                        raise
                 set_status(DB_PATH,'last_success_utc',datetime.now(timezone.utc).isoformat());set_status(DB_PATH,'last_error','')
             except Exception as e:log.exception('Collection cycle failed');set_status(DB_PATH,'last_error',str(e))
             time.sleep(max(2,poll/1000-(time.time()-started)))
     except KeyboardInterrupt:log.info('Stopped')
-    finally:ws.stop();notifier.stop();set_status(DB_PATH,'collector_status','Stopped')
+    finally:
+        ws.stop();notifier.stop()
+        if diagnostics:diagnostics.stop()
+        set_status(DB_PATH,'collector_status','Stopped')
 if __name__=='__main__':run()

@@ -197,3 +197,23 @@ du -sh /opt/hyperliquid-monitor /var/backups/hyperliquid-monitor /var/cache/hype
 - 此时钱包数为 0；真实活跃钱包负载、长时间稳定性、变化依赖后的线上构建路径及异地灾备未完成实测。
 
 本文是部署记录，不会因文档提交自动更新服务器。查询当前实际应用版本应以服务器 `.deployment.json` 和对应 Actions 成功日志为准。
+
+
+## 10. 只读诊断接口（默认关闭）
+
+当前版本提供可选的 `diagnostics_api.py`，由采集器进程托管，**只监听回环地址**（`127.0.0.1:8765`），且只有设置环境变量 `HL_DIAGNOSTICS_TOKEN`（至少 32 个字符）后才会启动。未设置令牌时接口保持关闭；接口启动失败不会阻止采集器运行。
+
+接口仅接受带 `Authorization: Bearer` 请求头的 GET 请求，拒绝 POST、PUT、PATCH、DELETE。数据库连接以 SQLite `mode=ro` 和 `query_only` 打开。它不提供任意 SQL、数据库文件下载、shell、服务控制、交易或账户写操作。
+
+只读端点：
+- `/v1/health`：服务健康状态。
+- `/v1/overview`、`/v1/collector/status`：采集器、钱包级采集状态及数据库计数。
+- `/v1/wallets`：钱包启用状态及最近采集结果。
+- `/v1/websocket/status`：连接、消息和重连状态。
+- `/v1/logs/recent?days=1`、`/v1/logs/errors?days=1`：最近 24 小时日志；将 `days=1` 改为 `days=7` 可查看最多 7 天。每次最多返回 1000 行。
+- `/v1/notifications/status`：钉钉通知队列状态，不返回 Webhook 或签名密钥。
+- `/v1/database/status`：SQLite 完整性检查和文件大小。
+
+日志和状态输出会对常见 token、密码、Webhook 字段做基础脱敏，但这不是任意业务文本的完美秘密识别器；分享诊断结果前仍需人工检查。接口不记录请求头或 URL 查询参数。
+
+**远程访问目前未配置，也禁止把 8765 端口直接映射到公网。** 当前站点为 HTTP，不能通过它传输诊断凭证。后续必须先配置并验证 HTTPS 入口（或可信私有网络），再设计短时、可撤销的访问凭证。ChatGPT 是否能通过该入口读取也必须实际验证；本接口本身不会自动向 ChatGPT 开放服务器访问。

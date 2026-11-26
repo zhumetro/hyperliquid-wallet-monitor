@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 from pathlib import Path
 import re
 import signal
@@ -71,16 +72,28 @@ def main() -> int:
     timer.daemon = True
     timer.start()
     share_created = False
+    output_queue: queue.Queue[str | None] = queue.Queue()
+
+    def read_output():
+        assert process.stdout is not None
+        for output_line in process.stdout:
+            output_queue.put(output_line)
+        output_queue.put(None)
+
+    reader = threading.Thread(target=read_output, daemon=True)
+    reader.start()
     try:
         public_base = None
         deadline = time.monotonic() + 90
-        assert process.stdout is not None
         while time.monotonic() < deadline:
-            line = process.stdout.readline()
-            if not line:
+            try:
+                line = output_queue.get(timeout=0.5)
+            except queue.Empty:
                 if process.poll() is not None:
                     break
                 continue
+            if line is None:
+                break
             match = TUNNEL_URL.search(line)
             if match:
                 public_base = match.group(0)

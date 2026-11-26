@@ -197,3 +197,35 @@ du -sh /opt/hyperliquid-monitor /var/backups/hyperliquid-monitor /var/cache/hype
 - 此时钱包数为 0；真实活跃钱包负载、长时间稳定性、变化依赖后的线上构建路径及异地灾备未完成实测。
 
 本文是部署记录，不会因文档提交自动更新服务器。查询当前实际应用版本应以服务器 `.deployment.json` 和对应 Actions 成功日志为准。
+
+
+## 9. 只读研究数据接口（管理员启用）
+
+当前应用的公网入口仍是 HTTP，**禁止将诊断 API 通过 Nginx 直接公开**。接口默认关闭；只有显式配置令牌后才会在服务器本机监听 `127.0.0.1:8765`。它可读取钱包地址、成交、仓位、账户快照、Spot 余额快照、交易周期、账本和通知投递状态，但不提供任何写操作。不会返回钉钉 Webhook/加签密钥、网站密码哈希或部署 SSH 凭据。
+
+启用步骤（管理员终端）：
+
+1. 发布包含 `diagnostics_api.py` 的版本。
+2. 审核仓库中的 `deploy/hyperliquid-collector.service`，将新增的 `EnvironmentFile=-/etc/hyperliquid-monitor/diagnostics.env` 安装到 systemd unit。该基础设施文件不会由普通应用发布自动替换。
+3. 创建随机令牌并写入 root 管理的环境文件：
+
+```bash
+install -d -o root -g hl-monitor -m 0750 /etc/hyperliquid-monitor
+umask 077
+printf 'HL_DIAGNOSTICS_TOKEN=%s\\n' "$(openssl rand -hex 32)" > /etc/hyperliquid-monitor/diagnostics.env
+chown root:hl-monitor /etc/hyperliquid-monitor/diagnostics.env
+chmod 0640 /etc/hyperliquid-monitor/diagnostics.env
+systemctl daemon-reload
+systemctl restart hyperliquid-collector.service
+```
+
+4. 本机验证（将令牌在管理员终端中读取并使用，不要粘贴到聊天）：
+
+```bash
+curl --fail --silent http://127.0.0.1:8765/v1/health \\\
+  -H "Authorization: Bearer $HL_DIAGNOSTICS_TOKEN"
+```
+
+5. 远程访问必须另行配置 TLS 隧道/私有网络和受信任连接器。当前部署使用 HTTP，不能把 token 或钱包数据放在公网 HTTP 链路上。部署专用 SSH key 被强制限制为发布命令，不能用于端口转发；需要由管理员另行审核远程访问方式。
+
+接口默认限制单表返回量，并支持 `since_ms` 时间过滤。不要为了方便而关闭认证、改为监听 `0.0.0.0` 或将令牌放入仓库配置。

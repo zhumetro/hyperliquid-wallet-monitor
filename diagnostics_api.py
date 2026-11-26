@@ -49,7 +49,7 @@ def rows(db, sql, params=()):
 
 
 class DiagnosticsHandler(BaseHTTPRequestHandler):
-    server_version = "HLReadOnlyDiagnostics/2.0"
+    server_version = "HLReadOnlyDiagnostics/2.1"
 
     def log_message(self, fmt, *args):
         # Never write Authorization headers or URL query strings to access logs.

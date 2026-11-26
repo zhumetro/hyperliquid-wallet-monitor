@@ -63,6 +63,7 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -82,6 +83,9 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
         return connection
 
     def do_POST(self):
+        if self.command != "POST":
+            self.send_json(405, {"error": "method_not_allowed"})
+            return
         if not self.authorized():
             self.send_json(401, {"error": "unauthorized"})
             return

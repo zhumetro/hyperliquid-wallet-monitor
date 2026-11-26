@@ -12,12 +12,9 @@ import re
 import sqlite3
 import threading
 from contextlib import closing
-from urllib.parse import quote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
-
-ADDRESS_RE = re.compile(r"^0x[a-fA-F0-9]{40}$")
+from urllib.parse import parse_qs, quote, urlparse
 SAFE_STATUS_KEYS = {
     "collector_status", "websocket_status", "websocket_wallets",
     "websocket_last_message_utc", "last_success_utc", "last_error",
@@ -131,6 +128,7 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
                         return
                     try:
                         since_ms = max(0, int(query.get("since_ms", ["0"])[0]))
+                        before_ms = max(0, int(query.get("before_ms", [str(2**63 - 1)])[0]))
                         limit = min(1000, max(1, int(query.get("limit", ["500"])[0])))
                     except (TypeError, ValueError):
                         self._json(400, {"error": "invalid_query"})
@@ -147,8 +145,8 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
                                 (address, min(cap, 100)))
                         else:
                             result[table] = _rows(db,
-                                f"SELECT * FROM {table} WHERE address=? AND {time_col}>=? ORDER BY {ordering} LIMIT ?",
-                                (address, since_ms, cap))
+                                f"SELECT * FROM {table} WHERE address=? AND {time_col}>=? AND {time_col}<? ORDER BY {ordering} LIMIT ?",
+                                (address, since_ms, before_ms, cap))
                     result["notification_status"] = {
                         "outbox": _rows(db, "SELECT o.id,o.status,o.attempts,o.last_error,o.created_at,o.sent_at FROM notification_outbox o JOIN fills f ON f.id=o.fill_id WHERE f.address=? ORDER BY o.id DESC LIMIT 100", (address,)),
                         "batches": _rows(db, "SELECT id,coin,dex,direction,status,attempts,last_error,updated_at,sent_at FROM notification_batches WHERE address=? ORDER BY id DESC LIMIT 100", (address,))

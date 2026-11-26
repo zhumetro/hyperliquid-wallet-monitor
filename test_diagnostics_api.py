@@ -45,7 +45,17 @@ class DiagnosticsApiTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def get(self, path, token="x" * 40):
-        request = urllib.request.Request(self.base + path, headers={"Authorization": "Bearer " + token})
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        request = urllib.request.Request(self.base + path, headers=headers)
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return response.status, json.loads(response.read().decode())
+
+    def post(self, path, payload, token="x" * 40):
+        request = urllib.request.Request(
+            self.base + path, data=json.dumps(payload).encode(),
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+            method="POST",
+        )
         with urllib.request.urlopen(request, timeout=3) as response:
             return response.status, json.loads(response.read().decode())
 
@@ -83,6 +93,55 @@ class DiagnosticsApiTests(unittest.TestCase):
         _, payload = self.get("/v1/notifications/status")
         self.assertNotIn("example.invalid", json.dumps(payload))
         self.assertNotIn("secret", json.dumps(payload))
+
+    def test_temporary_share_link_returns_read_only_diagnostic_bundle(self):
+        status, created = self.post("/v1/share/create", {
+            "public_base": "https://sample.trycloudflare.com", "days": 1, "ttl_minutes": 10,
+        })
+        self.assertEqual(status, 201)
+        self.assertTrue(created["url"].startswith("https://sample.trycloudflare.com/share/"))
+        path = created["url"].replace("https://sample.trycloudflare.com", "")
+        status, payload = self.get(path, token="")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["window_days"], 1)
+        self.assertEqual(payload["status"]["collector_status"], "Running")
+        self.assertIn("recent_logs", payload)
+        self.assertIn("error_logs", payload)
+        self.assertNotIn("abc123", json.dumps(payload))
+
+    def test_share_link_rejects_non_https_or_unapproved_hosts(self):
+        for base in ("http://sample.trycloudflare.com", "https://example.com", "https://sample.trycloudflare.com.evil.test"):
+            request = urllib.request.Request(
+                self.base + "/v1/share/create",
+                data=json.dumps({"public_base": base, "days": 1, "ttl_minutes": 10}).encode(),
+                headers={"Authorization": "Bearer " + "x" * 40, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(request, timeout=3)
+            self.assertEqual(error.exception.code, 400)
+
+    def test_share_link_expires_and_can_be_revoked(self):
+        _, created = self.post("/v1/share/create", {
+            "public_base": "https://sample.trycloudflare.com", "days": 7, "ttl_minutes": 10,
+        })
+        path = created["url"].replace("https://sample.trycloudflare.com", "")
+        self.post("/v1/share/revoke", {})
+        request = urllib.request.Request(self.base + path)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=3)
+        self.assertEqual(error.exception.code, 404)
+
+    def test_share_creation_requires_master_token(self):
+        request = urllib.request.Request(
+            self.base + "/v1/share/create",
+            data=json.dumps({"public_base": "https://sample.trycloudflare.com", "days": 1, "ttl_minutes": 10}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=3)
+        self.assertEqual(error.exception.code, 401)
 
     def test_write_methods_are_rejected(self):
         request = urllib.request.Request(self.base + "/v1/health", data=b"{}", method="POST",

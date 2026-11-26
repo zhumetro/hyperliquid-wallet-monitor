@@ -99,7 +99,7 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
                         if not match:
                             continue
                         try:
-                            stamp = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                            stamp = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S").astimezone().astimezone(timezone.utc)
                         except ValueError:
                             continue
                         if stamp < cutoff:

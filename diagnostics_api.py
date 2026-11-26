@@ -9,6 +9,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,12 +25,12 @@ SAFE_STATUS_KEYS = {
     "spot_metadata_error",
 }
 SECRET_PATTERNS = (
-    (re.compile(r"(access_token=)[^&\s]+", re.I), r"\1[REDACTED]"),
-    (re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/-]+=*", re.I), r"\1[REDACTED]"),
-    (re.compile(r"((?:secret|token|password|webhook)\s*[=:]\s*)[^\s,;]+", re.I), r"\1[REDACTED]"),
+    (re.compile(r"(access_token=)[^&\\s]+", re.I), r"\\1[REDACTED]"),
+    (re.compile(r"(Bearer\\s+)[A-Za-z0-9._~+/-]+=*", re.I), r"\\1[REDACTED]"),
+    (re.compile(r"((?:secret|token|password|webhook)\\s*[=:]\\s*)[^\\s,;]+", re.I), r"\\1[REDACTED]"),
 )
 ADDRESS_KEY = re.compile(r"^wallet:(0x[a-fA-F0-9]{40}):([a-z_]+)$")
-LOG_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+LOG_TIME = re.compile(r"^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})")
 
 
 def clean(value):
@@ -52,7 +53,6 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
     server_version = "HLReadOnlyDiagnostics/2.1"
 
     def log_message(self, fmt, *args):
-        # Never write Authorization headers or URL query strings to access logs.
         return
 
     def send_json(self, status, payload):
@@ -134,7 +134,7 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
         link = public_base + "/share/" + token
         self.send_json(201, {"url": link, "expires_at_utc": datetime.fromtimestamp(now + ttl * 60, timezone.utc).isoformat(),
                              "days": days, "max_reads": 10})
-        
+
     do_PUT = do_POST
     do_PATCH = do_POST
     do_DELETE = do_POST
@@ -157,7 +157,7 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
                             continue
                         if stamp < cutoff:
                             continue
-                        if errors_only and not re.search(r"\b(WARNING|ERROR|CRITICAL)\b", line, re.I):
+                        if errors_only and not re.search(r"\\b(WARNING|ERROR|CRITICAL)\\b", line, re.I):
                             continue
                         found.append((stamp, clean(line.rstrip())[:2000]))
             except FileNotFoundError:

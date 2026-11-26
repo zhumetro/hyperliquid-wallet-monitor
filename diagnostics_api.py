@@ -11,6 +11,8 @@ import os
 import re
 import sqlite3
 import threading
+from contextlib import closing
+from urllib.parse import quote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -41,6 +43,11 @@ def _clean(value):
     if isinstance(value, str):
         for pattern, replacement in SECRET_PATTERNS:
             value = pattern.sub(replacement, value)
+        return value
+    if isinstance(value, dict):
+        return {key: _clean(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_clean(item) for item in value]
     return value
 
 
@@ -74,7 +81,7 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
 
     def _db(self):
         path = Path(self.server.db_path).resolve()
-        uri = "file:" + str(path).replace("?", "%3f") + "?mode=ro"
+        uri = "file:" + quote(str(path), safe="/:") + "?mode=ro"
         db = sqlite3.connect(uri, uri=True, timeout=10)
         db.row_factory = sqlite3.Row
         return db
@@ -95,7 +102,7 @@ class DiagnosticsHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         try:
-            with self._db() as db:
+            with closing(self._db()) as db:
                 if parsed.path == "/v1/health":
                     self._json(200, {"ok": True, "service": "read-only-diagnostics"})
                     return

@@ -7,6 +7,7 @@ After=network-online.target
 User=hl-monitor
 Group=hl-monitor
 WorkingDirectory=/opt/hyperliquid-monitor
+EnvironmentFile=-/etc/hyperliquid-monitor/diagnostics.env
 ExecStart=/opt/hyperliquid-monitor/.venv/bin/python -u collector.py
 Restart=on-failure
 RestartSec=10

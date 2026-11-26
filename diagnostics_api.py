@@ -34,8 +34,8 @@ TABLES = {
     "cursors": ("dex ASC", 100),
 }
 SECRET_PATTERNS = (
-    (re.compile(r"(access_token=)[^&\\s]+", re.I), r"\1[REDACTED]"),
-    (re.compile(r"(Bearer\\s+)[A-Za-z0-9._~+/-]+=*", re.I), r"\1[REDACTED]"),
+    (re.compile(r"(access_token=)[^&\s]+", re.I), r"\1[REDACTED]"),
+    (re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/-]+=*", re.I), r"\1[REDACTED]"),
 )
 
 

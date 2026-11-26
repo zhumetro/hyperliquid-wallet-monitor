@@ -10,7 +10,7 @@ apt-get update
 apt-get install -y python3-venv ca-certificates
 id hl-monitor >/dev/null 2>&1 || useradd --system --home-dir "$target" --shell /usr/sbin/nologin hl-monitor
 install -d -m 0755 "$target" "$target/deploy"
-install -m 0644 app.py collector.py db.py auth.py config.json requirements.txt requirements.lock.txt "$target/"
+install -m 0644 app.py collector.py db.py auth.py diagnostics_api.py diagnostics_link.py config.json requirements.txt requirements.lock.txt "$target/"
 install -m 0644 deploy/backup.py deploy/finish.sh deploy/hyperliquid-http.conf "$target/deploy/"
 install -d -o hl-monitor -g hl-monitor -m 0700 "$target/data" "$target/logs"
 install -d -o root -g hl-monitor -m 0750 /etc/hyperliquid-monitor

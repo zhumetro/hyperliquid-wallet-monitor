@@ -5,7 +5,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from typing import Any
 import requests,websocket
-from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification,save_spot_market,save_spot_snapshot
+from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,get_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification,save_spot_market,save_spot_snapshot
 from dingtalk import fill_markdown,batch_markdown,send_markdown
 ROOT=Path(__file__).resolve().parent
 CFG=json.loads((ROOT/'config.json').read_text(encoding='utf-8'))
@@ -99,7 +99,7 @@ class DingTalkNotificationWorker(threading.Thread):
                 self.stop_event.wait(5)
 
 class UserFillsSocket(threading.Thread):
-    def __init__(self):super().__init__(daemon=True);self.stop_event=threading.Event();self.ws=None;self.reconnect_count=0
+    def __init__(self):super().__init__(daemon=True);self.stop_event=threading.Event();self.ws=None;self.reconnect_count=int(get_status(DB_PATH).get('websocket_reconnect_count',0) or 0)
     def stop(self):
         self.stop_event.set()
         try:

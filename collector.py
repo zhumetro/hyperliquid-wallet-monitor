@@ -7,6 +7,7 @@ from typing import Any
 import requests,websocket
 from db import init_db,list_wallets,save_wallet,save_fill,save_snapshot,save_ledger,get_cursor,update_cursor,set_status,rebuild_trade_cycles,get_dingtalk_settings,next_notification,finish_notification,save_spot_market,save_spot_snapshot
 from dingtalk import fill_markdown,batch_markdown,send_markdown
+from diagnostics_api import DiagnosticsServer
 ROOT=Path(__file__).resolve().parent
 CFG=json.loads((ROOT/'config.json').read_text(encoding='utf-8'))
 DB_PATH=str(ROOT/CFG.get('database_path','data/monitor.db')); API_URL=CFG.get('api_url','https://api.hyperliquid.xyz/info'); WS_URL=CFG.get('ws_url','wss://api.hyperliquid.xyz/ws')
@@ -138,6 +139,11 @@ class UserFillsSocket(threading.Thread):
             self.stop_event.wait(3)
 def run():
     (ROOT/'logs').mkdir(exist_ok=True);init_db(DB_PATH);seed_csv_once();client=Client();notifier=DingTalkNotificationWorker();notifier.start();ws=UserFillsSocket();ws.start()
+    diagnostics=DiagnosticsServer(DB_PATH,host=CFG.get('diagnostics_host','127.0.0.1'),port=CFG.get('diagnostics_port',8765))
+    if diagnostics.enabled:
+        diagnostics.start();log.info('Read-only diagnostics API listening on %s:%s',CFG.get('diagnostics_host','127.0.0.1'),CFG.get('diagnostics_port',8765))
+    else:
+        log.info('Read-only diagnostics API disabled; set HL_DIAGNOSTICS_TOKEN to enable it')
     try:
         spot_meta=client.spot_meta()
         for pair in spot_meta.get('universe',[]) or []: save_spot_market(DB_PATH,pair)
@@ -173,5 +179,5 @@ def run():
             except Exception as e:log.exception('Collection cycle failed');set_status(DB_PATH,'last_error',str(e))
             time.sleep(max(2,poll/1000-(time.time()-started)))
     except KeyboardInterrupt:log.info('Stopped')
-    finally:ws.stop();notifier.stop();set_status(DB_PATH,'collector_status','Stopped')
+    finally:ws.stop();notifier.stop();diagnostics.stop();set_status(DB_PATH,'collector_status','Stopped')
 if __name__=='__main__':run()

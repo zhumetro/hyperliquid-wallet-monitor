@@ -212,7 +212,7 @@ du -sh /opt/hyperliquid-monitor /var/backups/hyperliquid-monitor /var/cache/hype
 ```bash
 install -d -o root -g hl-monitor -m 0750 /etc/hyperliquid-monitor
 umask 077
-printf 'HL_DIAGNOSTICS_TOKEN=%s\\n' "$(openssl rand -hex 32)" > /etc/hyperliquid-monitor/diagnostics.env
+printf 'HL_DIAGNOSTICS_TOKEN=%s\n' "$(openssl rand -hex 32)" > /etc/hyperliquid-monitor/diagnostics.env
 chown root:hl-monitor /etc/hyperliquid-monitor/diagnostics.env
 chmod 0640 /etc/hyperliquid-monitor/diagnostics.env
 systemctl daemon-reload
@@ -222,10 +222,10 @@ systemctl restart hyperliquid-collector.service
 4. 本机验证（将令牌在管理员终端中读取并使用，不要粘贴到聊天）：
 
 ```bash
-curl --fail --silent http://127.0.0.1:8765/v1/health \\\
+curl --fail --silent http://127.0.0.1:8765/v1/health \
   -H "Authorization: Bearer $HL_DIAGNOSTICS_TOKEN"
 ```
 
 5. 远程访问必须另行配置 TLS 隧道/私有网络和受信任连接器。当前部署使用 HTTP，不能把 token 或钱包数据放在公网 HTTP 链路上。部署专用 SSH key 被强制限制为发布命令，不能用于端口转发；需要由管理员另行审核远程访问方式。
 
-接口默认限制单表返回量，并支持 `since_ms` 时间过滤。不要为了方便而关闭认证、改为监听 `0.0.0.0` 或将令牌放入仓库配置。
+接口默认限制单表返回量，并支持 `since_ms` 与 `before_ms` 时间窗口分页。不要为了方便而关闭认证、改为监听 `0.0.0.0` 或将令牌放入仓库配置。

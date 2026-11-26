@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -73,8 +72,6 @@ class DiagnosticsApiTests(unittest.TestCase):
             self.base + "/v1/health", data=b"{}", method="POST",
             headers={"Authorization": "Bearer " + "x" * 40}
         )
-        with urllib.error.HTTPError if False else self.subTest("placeholder"):
-            pass
         try:
             urllib.request.urlopen(request, timeout=3)
             self.fail("POST must be rejected")

@@ -139,11 +139,16 @@ class UserFillsSocket(threading.Thread):
             self.stop_event.wait(3)
 def run():
     (ROOT/'logs').mkdir(exist_ok=True);init_db(DB_PATH);seed_csv_once();client=Client();notifier=DingTalkNotificationWorker();notifier.start();ws=UserFillsSocket();ws.start()
-    diagnostics=DiagnosticsServer(DB_PATH,host=CFG.get('diagnostics_host','127.0.0.1'),port=CFG.get('diagnostics_port',8765))
-    if diagnostics.enabled:
-        diagnostics.start();log.info('Read-only diagnostics API listening on %s:%s',CFG.get('diagnostics_host','127.0.0.1'),CFG.get('diagnostics_port',8765))
-    else:
-        log.info('Read-only diagnostics API disabled; set HL_DIAGNOSTICS_TOKEN to enable it')
+    diagnostics=None
+    try:
+        diagnostics=DiagnosticsServer(DB_PATH,host=CFG.get('diagnostics_host','127.0.0.1'),port=CFG.get('diagnostics_port',8765))
+        if diagnostics.enabled:
+            diagnostics.start();log.info('Read-only diagnostics API listening on %s:%s',CFG.get('diagnostics_host','127.0.0.1'),CFG.get('diagnostics_port',8765))
+        else:
+            log.info('Read-only diagnostics API disabled; set HL_DIAGNOSTICS_TOKEN to enable it')
+    except Exception:
+        log.exception('Read-only diagnostics API failed to start; collector will continue without it')
+        diagnostics=None
     try:
         spot_meta=client.spot_meta()
         for pair in spot_meta.get('universe',[]) or []: save_spot_market(DB_PATH,pair)
@@ -179,5 +184,5 @@ def run():
             except Exception as e:log.exception('Collection cycle failed');set_status(DB_PATH,'last_error',str(e))
             time.sleep(max(2,poll/1000-(time.time()-started)))
     except KeyboardInterrupt:log.info('Stopped')
-    finally:ws.stop();notifier.stop();diagnostics.stop();set_status(DB_PATH,'collector_status','Stopped')
+    finally:ws.stop();notifier.stop();diagnostics.stop() if diagnostics else None;set_status(DB_PATH,'collector_status','Stopped')
 if __name__=='__main__':run()

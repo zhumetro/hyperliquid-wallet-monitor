@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import json
 import tempfile
 import unittest
@@ -30,9 +31,12 @@ class DiagnosticsApiTests(unittest.TestCase):
         set_status(self.db_path, f"wallet:{self.address}:last_success_utc", "2026-11-26T01:00:00+00:00")
         set_status(self.db_path, "dingtalk_last_error", "request failed access_token=abc123")
         set_dingtalk_setting(self.db_path, "webhook", "https://example.invalid?access_token=secret")
+        now_local = datetime.now()
+        t_info = (now_local - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+        t_err = (now_local - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         (self.log_dir / "collector.log").write_text(
-            "2026-11-26 01:00:00,000 INFO cycle ok\n"
-            "2026-11-26 01:01:00,000 ERROR request failed access_token=abc123\n",
+            f"{t_info},000 INFO cycle ok\n"
+            f"{t_err},000 ERROR request failed access_token=abc123\n",
             encoding="utf-8",
         )
         self.api = DiagnosticsServer(self.db_path, self.log_dir, host="127.0.0.1",

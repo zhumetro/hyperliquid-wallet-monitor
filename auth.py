@@ -58,25 +58,32 @@ def authenticate(password: str, cfg: dict, state_path, now=None) -> tuple[bool, 
     now = time.time() if now is None else now
     path = Path(state_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path, timeout=30) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS login_guard (id TEXT PRIMARY KEY, failures INTEGER NOT NULL, started REAL NOT NULL, locked_until REAL NOT NULL)")
-        db.execute("BEGIN IMMEDIATE")
-        version = fingerprint(cfg)
-        row = db.execute("SELECT failures,started,locked_until FROM login_guard WHERE id=?", (version,)).fetchone()
-        failures, started, locked_until = row or (0, now, 0)
-        if now < locked_until:
-            return False, max(1, int(locked_until - now + 0.999))
-        if now - started >= LOCK_SECONDS or locked_until:
-            failures, started, locked_until = 0, now, 0
-        valid = verify_password(password, cfg)
-        if valid:
-            db.execute("DELETE FROM login_guard WHERE id=?", (version,))
-            return True, 0
-        failures += 1
-        if failures >= MAX_FAILURES:
-            locked_until = now + LOCK_SECONDS
-        db.execute("INSERT OR REPLACE INTO login_guard VALUES (?,?,?,?)", (version, failures, started, locked_until))
-        return False, LOCK_SECONDS if locked_until else 0
+    db = sqlite3.connect(path, timeout=30)
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA busy_timeout=30000")
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS login_guard (id TEXT PRIMARY KEY, failures INTEGER NOT NULL, started REAL NOT NULL, locked_until REAL NOT NULL)")
+            db.execute("BEGIN IMMEDIATE")
+            version = fingerprint(cfg)
+            row = db.execute("SELECT failures,started,locked_until FROM login_guard WHERE id=?", (version,)).fetchone()
+            failures, started, locked_until = row or (0, now, 0)
+            if now < locked_until:
+                return False, max(1, int(locked_until - now + 0.999))
+            if now - started >= LOCK_SECONDS or locked_until:
+                failures, started, locked_until = 0, now, 0
+            valid = verify_password(password, cfg)
+            if valid:
+                db.execute("DELETE FROM login_guard WHERE id=?", (version,))
+                return True, 0
+            failures += 1
+            if failures >= MAX_FAILURES:
+                locked_until = now + LOCK_SECONDS
+            db.execute("INSERT OR REPLACE INTO login_guard VALUES (?,?,?,?)", (version, failures, started, locked_until))
+            return False, LOCK_SECONDS if locked_until else 0
+    finally:
+        db.close()
 
 
 def session_valid(session: dict, cfg: dict, now=None) -> bool:

@@ -3,11 +3,42 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import time
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
+
+_REDACT_PATTERNS = (
+    (re.compile(r"(access_token=)[^&\s\"']+", re.I), r"\1[REDACTED]"),
+    (re.compile(r"(sign=)[^&\s\"']+", re.I), r"\1[REDACTED]"),
+    (re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/-]+=*", re.I), r"\1[REDACTED]"),
+    (re.compile(r"((?:secret|token|password|webhook)\s*[=:]\s*)[^\s,;\"']+", re.I), r"\1[REDACTED]"),
+)
+
+
+def redact_secret(text: str) -> str:
+    if not text:
+        return ""
+    out = str(text)
+    for pattern, replacement in _REDACT_PATTERNS:
+        out = pattern.sub(replacement, out)
+    return out
+
+
+def mask_webhook(webhook: str) -> str:
+    if not webhook:
+        return ""
+    parts = urlsplit(webhook)
+    params = []
+    for k, v in parse_qsl(parts.query, keep_blank_values=True):
+        if k.lower() in ("access_token", "token", "sign", "secret"):
+            masked = ("****" + v[-4:]) if len(v) > 4 else "****"
+            params.append((k, masked))
+        else:
+            params.append((k, v))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params, safe="*"), ""))
 
 
 def signed_webhook(webhook: str, secret: str = "") -> str:
@@ -35,6 +66,14 @@ def send_markdown(webhook: str, secret: str, title: str, markdown: str, timeout:
     data = response.json()
     if data.get("errcode") != 0:
         raise RuntimeError(f"钉钉返回错误：{data.get('errcode')} {data.get('errmsg', '')}")
+
+
+def _wallet_display(fill: dict) -> str:
+    wallet = str(fill.get("wallet_label") or "")
+    address = str(fill.get("address") or "")
+    if wallet and address:
+        return f"{wallet}（{address[:8]}…{address[-6:]}）"
+    return wallet or address
 
 
 def fill_markdown(fill: dict) -> tuple[str, str]:
@@ -81,9 +120,7 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
 
     if is_spot:
         action = "现货买入" if side in ("B", "BUY") else "现货卖出" if side in ("A", "SELL") else "现货成交待核验"
-    wallet = str(fill.get("wallet_label") or fill.get("address", ""))
-    address = str(fill.get("address") or "")
-    wallet_text = f"{wallet}（{address[:8]}…{address[-6:]}）" if wallet else address
+    wallet_text = _wallet_display(fill)
     time_ms = int(fill.get("time", fill.get("timestamp", 0)) or 0)
     time_text = (
         datetime.fromtimestamp(time_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -121,26 +158,44 @@ def _number(value) -> float:
         return 0.0
 
 
+def _fill_sort_key(item: dict) -> tuple[int, int, str]:
+    ts = int(item.get("time", item.get("timestamp", 0)) or 0)
+    raw_tid = str(item.get("tid") or "")
+    return (ts, int(raw_tid) if raw_tid.isdigit() else 0, raw_tid)
+
+
 def batch_markdown(fills: list[dict]) -> tuple[str, str]:
     if not fills:
         return "Hyperliquid 仓位合并提醒", "没有可展示的成交。"
-    first, last = fills[0], fills[-1]
-    sizes = [abs(_number(x.get("sz"))) for x in fills]
+    ordered = sorted(fills, key=_fill_sort_key)
+    first, last = ordered[0], ordered[-1]
+    sizes = [abs(_number(x.get("sz"))) for x in ordered]
     total = sum(sizes)
-    avg = sum(_number(x.get("px")) * q for x, q in zip(fills, sizes)) / total if total else 0
+    avg = sum(_number(x.get("px")) * q for x, q in zip(ordered, sizes)) / total if total else 0
     before = first.get("startPosition")
-    side = str(first.get("side") or "").upper()
-    delta = 1 if side in ("B", "BUY") else -1 if side in ("A", "SELL") else 0
+    sides = set()
+    for x in ordered:
+        s = str(x.get("side") or "").upper()
+        if s in ("B", "BUY"):
+            sides.add("BUY")
+        elif s in ("A", "SELL"):
+            sides.add("SELL")
+        else:
+            sides.add("OTHER")
+    side_label = "买入" if sides == {"BUY"} else "卖出" if sides == {"SELL"} else "混合方向"
     final_side = str(last.get("side") or "").upper()
     final_delta = 1 if final_side in ("B", "BUY") else -1 if final_side in ("A", "SELL") else 0
-    after = _number(last.get("startPosition")) + final_delta * abs(_number(last.get("sz"))) if last.get("startPosition") not in (None, "") and final_delta else None
+    after = (
+        _number(last.get("startPosition")) + final_delta * abs(_number(last.get("sz")))
+        if last.get("startPosition") not in (None, "") and final_delta
+        else None
+    )
     coin = str(first.get("coin") or "未知合约")
-    wallet = str(first.get("wallet_label") or first.get("address") or "")
+    wallet_text = _wallet_display(first)
     dex = str(first.get("dex") or "")
-    times = [int(x.get("time", x.get("timestamp", 0)) or 0) for x in fills]
-    start = datetime.fromtimestamp(min(times)/1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if any(times) else "未知"
-    end = datetime.fromtimestamp(max(times)/1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if any(times) else "未知"
-    side_label = "买入" if delta > 0 else "卖出" if delta < 0 else "混合方向"
+    valid_times = [int(x.get("time", x.get("timestamp", 0)) or 0) for x in ordered if int(x.get("time", x.get("timestamp", 0)) or 0) > 0]
+    start = datetime.fromtimestamp(min(valid_times) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if valid_times else "未知"
+    end = datetime.fromtimestamp(max(valid_times) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if valid_times else "未知"
     before_num = _number(before) if before not in (None, "") else None
     after_num = after
     if before_num is None or after_num is None:
@@ -153,13 +208,13 @@ def batch_markdown(fills: list[dict]) -> tuple[str, str]:
         action_label = "加仓"
     else:
         action_label = "减仓/平仓"
-    title = f"{coin} 仓位合并提醒 · {len(fills)} 笔"
+    title = f"{coin} 仓位合并提醒 · {len(ordered)} 笔"
     lines = [
         f"### Hyperliquid 仓位合并提醒 · {coin}",
-        f"> 钱包：{wallet}",
+        f"> 钱包：{wallet_text}",
         f"> 合约：{coin}",
         f"> DEX：{dex or '默认 Perp'}",
-        f"> 成交笔数：**{len(fills)}**",
+        f"> 成交笔数：**{len(ordered)}**",
         f"> 成交方向：{side_label}",
         f"> 仓位动作：**{action_label}**",
         f"> 累计成交数量：**{total:,.8g}**",

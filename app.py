@@ -5,7 +5,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 from auth import ensure_authenticated, require_login
-from db import connect, get_status, init_db, list_wallets, save_wallet, set_wallet_enabled, set_wallet_notify, get_dingtalk_settings, set_dingtalk_setting
+from db import connect, get_status, init_db, latest_wallet_equity, list_wallets, save_wallet, set_wallet_enabled, set_wallet_notify, get_dingtalk_settings, set_dingtalk_setting
 from dingtalk import send_markdown
 
 ROOT=Path(__file__).resolve().parent
@@ -15,7 +15,13 @@ ADDR_RE=re.compile(r"^0x[a-fA-F0-9]{40}$")
 EPS=1e-10
 st.set_page_config(page_title="Hyperliquid Wallet Research V2.3",page_icon="📡",layout="wide")
 require_login()
-init_db(DB_PATH)
+
+@st.cache_resource
+def _ensure_db_initialized(path: str) -> bool:
+    init_db(path)
+    return True
+
+_ensure_db_initialized(DB_PATH)
 
 def q(sql,params=()):
     with connect(DB_PATH) as db: return pd.read_sql_query(sql,db,params=params)
@@ -103,21 +109,21 @@ def global_page():
     for w in wallets:
         a=w["address"]; ff=q("SELECT COUNT(*) n,MAX(time_ms) last FROM fills WHERE address=?",(a,)).iloc[0]
         cc=q("SELECT COUNT(*) n,SUM(CASE WHEN status='CLOSED' THEN realized_pnl-fees ELSE 0 END) pnl FROM trade_cycles WHERE address=?",(a,)).iloc[0]
-        ss=q("SELECT account_value,time_ms FROM snapshots WHERE address=? ORDER BY time_ms DESC LIMIT 1",(a,))
-        rows.append({"钱包":label(w),"地址":a,"监控":"启用" if w["enabled"] else "停用","成交数":int(ff.n),"周期数":int(cc.n),"已完成净盈亏 USD":cc.pnl if pd.notna(cc.pnl) else 0,"最新权益 USD":ss.iloc[0].account_value if not ss.empty else None,"最近成交 UTC":fmt(ff.last),"快照时间 UTC":fmt(ss.iloc[0].time_ms) if not ss.empty else "—"})
+        eq=latest_wallet_equity(DB_PATH,a)
+        rows.append({"钱包":label(w),"地址":a,"监控":"启用" if w["enabled"] else "停用","成交数":int(ff.n),"周期数":int(cc.n),"已完成净盈亏 USD":cc.pnl if pd.notna(cc.pnl) else 0,"最新权益 USD":eq["account_value"],"最近成交 UTC":fmt(ff.last),"快照时间 UTC":fmt(eq["snapshot_ms"])})
     st.subheader("钱包总览")
     if rows:st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
     else:st.info("尚未添加钱包，请先进入钱包管理。")
-    st.caption("周期净盈亏 = 已实现盈亏减手续费，未分摊资金费；权益为最新实际 REST 快照。")
+    st.caption("周期净盈亏 = 已实现盈亏减手续费，未分摊资金费；权益为最新实际 REST 快照（多 DEX + 现货空闲 USDC 统一口径）。")
 def wallet_home(w):
     a=w["address"];header("钱包研究工作台 · "+label(w),"所有下属研究页面均围绕左侧当前钱包。切换钱包即可切换研究对象。")
     cyc=q("SELECT * FROM trade_cycles WHERE address=?",(a,)); closed=cyc[cyc.status=="CLOSED"].copy() if not cyc.empty else cyc
     if not closed.empty:closed["net"]=pd.to_numeric(closed.realized_pnl,errors="coerce").fillna(0)-pd.to_numeric(closed.fees,errors="coerce").fillna(0)
     net=float(closed.net.sum()) if not closed.empty else 0; wr=(closed.net>0).mean()*100 if not closed.empty else None
-    snap=q("SELECT * FROM snapshots WHERE address=? ORDER BY time_ms DESC LIMIT 1",(a,))
+    eq=latest_wallet_equity(DB_PATH,a)
     pos=q("""SELECT p.* FROM positions p WHERE p.address=? AND p.id IN (SELECT MAX(id) FROM positions WHERE address=? GROUP BY dex,coin) ORDER BY ABS(COALESCE(p.position_value,0)) DESC""",(a,a))
     live=int((pd.to_numeric(pos.szi,errors="coerce").fillna(0)!=0).sum()) if not pos.empty else 0
-    m=st.columns(5);m[0].metric("账户权益",f"USD {snap.iloc[0].account_value:,.2f}" if not snap.empty and pd.notna(snap.iloc[0].account_value) else "—");m[1].metric("已完成周期净盈亏",f"USD {net:,.2f}");m[2].metric("已完成周期",len(closed));m[3].metric("胜率",f"{wr:.1f}%" if wr is not None else "—");m[4].metric("当前持仓数",live)
+    m=st.columns(5);m[0].metric("账户权益",f"USD {eq['account_value']:,.2f}" if eq["account_value"] is not None else "—");m[1].metric("已完成周期净盈亏",f"USD {net:,.2f}");m[2].metric("已完成周期",len(closed));m[3].metric("胜率",f"{wr:.1f}%" if wr is not None else "—");m[4].metric("当前持仓数",live)
     c1,c2=st.columns(2)
     latest=q("SELECT * FROM fills WHERE address=? ORDER BY time_ms DESC,id DESC LIMIT 1",(a,))
     with c1:
@@ -126,8 +132,8 @@ def wallet_home(w):
         else:st.write(f'{latest.iloc[0].coin} · {latest.iloc[0].side} · {fmt(latest.iloc[0].time_ms)}');st.caption(f'价格 {latest.iloc[0].px} · 数量 {latest.iloc[0].sz} · 已实现盈亏 {latest.iloc[0].closed_pnl}')
     with c2:
         st.subheader("最新账户快照")
-        if snap.empty:st.info("尚无账户快照。")
-        else:st.write(f'权益 USD {snap.iloc[0].account_value:,.2f} · 名义仓位 USD {snap.iloc[0].total_ntl_pos:,.2f}');st.caption(fmt(snap.iloc[0].time_ms))
+        if eq["account_value"] is None:st.info("尚无账户快照。")
+        else:st.write(f'权益 USD {eq["account_value"]:,.2f} · 名义仓位 USD {(eq["total_ntl_pos"] or 0):,.2f}');st.caption(fmt(eq["snapshot_ms"]))
     if not closed.empty:
         closed["结束时间"]=pd.to_datetime(closed.end_time_ms,unit="ms",utc=True);closed=closed.sort_values(["结束时间","id"]);closed["累计净盈亏"]=closed.net.cumsum()
         st.subheader("累计交易净盈亏");st.line_chart(closed.set_index("结束时间")[["累计净盈亏"]],use_container_width=True)

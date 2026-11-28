@@ -14,6 +14,7 @@ from db import (
     latest_wallet_equity,
     list_wallets,
     next_notification,
+    prune_redundant_tombstones,
     rebuild_trade_cycles,
     save_fill,
     save_fills,
@@ -165,6 +166,50 @@ class DbCoreAndCycleTests(unittest.TestCase):
         self.assertEqual(w["label"], "已编辑名称")
         self.assertEqual(w["enabled"], 0)
         self.assertEqual(w["notes"], "自定义备注")
+
+    def test_prune_redundant_tombstones_cleans_duplicates_and_preserves_transitions(self):
+        # Simulate legacy repeated zero tombstones across open -> close -> dupes -> reopen -> close -> dupes
+        with connect(self.db) as c:
+            c.executemany(
+                "INSERT INTO positions(address,dex,coin,time_ms,szi,raw_json) VALUES(?,?,?,?,?,?)",
+                [
+                    (self.addr, "", "BTC", 1000, 1.0, '{"coin":"BTC"}'),
+                    (self.addr, "", "BTC", 2000, 0.0, "{}"),  # keep (first close)
+                    (self.addr, "", "BTC", 3000, 0.0, "{}"),  # delete
+                    (self.addr, "", "BTC", 4000, 0.0, "{}"),  # delete
+                    (self.addr, "", "BTC", 5000, -2.0, '{"coin":"BTC"}'),
+                    (self.addr, "", "BTC", 6000, 0.0, "{}"),  # keep (second close)
+                    (self.addr, "", "BTC", 7000, 0.0, "{}"),  # delete
+                ],
+            )
+            c.executemany(
+                "INSERT INTO spot_snapshots(address,time_ms,coin,total,hold,entry_ntl,raw_json) VALUES(?,?,?,?,?,?,?)",
+                [
+                    (self.addr, 1000, "HYPE", 5.0, 0.0, 100.0, '{"coin":"HYPE"}'),
+                    (self.addr, 2000, "HYPE", 0.0, 0.0, 0.0, "{}"),  # keep
+                    (self.addr, 3000, "HYPE", 0.0, 0.0, 0.0, "{}"),  # delete
+                    (self.addr, 4000, "HYPE", 0.0, 0.0, 0.0, '{"coin":"HYPE","total":"0"}'),  # keep (real snapshot)
+                    (self.addr, 5000, "HYPE", 0.0, 0.0, 0.0, "{}"),  # delete (redundant after 0)
+                ],
+            )
+            # Clear migration marker so init_db runs the one-time prune migration
+            c.execute("DELETE FROM app_status WHERE key='migration:prune_redundant_tombstones_v1'")
+
+        init_db(self.db)
+        with connect(self.db) as c:
+            pos_kept = [(r["time_ms"], float(r["szi"])) for r in c.execute("SELECT time_ms,szi FROM positions WHERE address=? ORDER BY id", (self.addr,)).fetchall()]
+            spot_kept = [(r["time_ms"], float(r["total"]), r["raw_json"]) for r in c.execute("SELECT time_ms,total,raw_json FROM spot_snapshots WHERE address=? ORDER BY id", (self.addr,)).fetchall()]
+            marker = c.execute("SELECT value FROM app_status WHERE key='migration:prune_redundant_tombstones_v1'").fetchone()["value"]
+
+        self.assertEqual(pos_kept, [(1000, 1.0), (2000, 0.0), (5000, -2.0), (6000, 0.0)])
+        self.assertEqual(spot_kept, [
+            (1000, 5.0, '{"coin":"HYPE"}'),
+            (2000, 0.0, "{}"),
+            (4000, 0.0, '{"coin":"HYPE","total":"0"}'),
+        ])
+        self.assertEqual(marker, "positions=3,spot_snapshots=2")
+        # Running again is a no-op
+        self.assertEqual(prune_redundant_tombstones(self.db), (0, 0))
 
 
 if __name__ == "__main__":

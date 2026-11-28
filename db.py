@@ -99,6 +99,62 @@ def init_db(db_path: str):
         c.execute("UPDATE fills SET market_type='HIP3_PERP' WHERE dex<>'' AND coin NOT LIKE '@%' AND coin NOT LIKE '%/%' AND market_type<>'HIP3_PERP'")
         c.execute("UPDATE fills SET market_type='PERP' WHERE dex='' AND coin NOT LIKE '@%' AND coin NOT LIKE '%/%' AND market_type<>'PERP'")
         c.execute("DELETE FROM trade_cycles WHERE EXISTS (SELECT 1 FROM fills f WHERE f.address=trade_cycles.address AND f.dex=trade_cycles.dex AND f.coin=trade_cycles.coin AND f.market_type='SPOT')")
+        already_pruned = c.execute(
+            "SELECT 1 FROM app_status WHERE key='migration:prune_redundant_tombstones_v1'"
+        ).fetchone()
+
+    if not already_pruned:
+        pos_del, spot_del = prune_redundant_tombstones(db_path, vacuum=True)
+        set_status(db_path, 'migration:prune_redundant_tombstones_v1', f'positions={pos_del},spot_snapshots={spot_del}')
+
+
+def prune_redundant_tombstones(db_path: str, vacuum: bool = False) -> tuple[int, int]:
+    """Delete consecutive duplicate synthetic zero-tombstone rows (raw_json='{}') while preserving
+    the first zero row after every non-zero state and all real exchange snapshots."""
+    with connect(db_path) as c:
+        c.execute('BEGIN IMMEDIATE')
+        pos_cur = c.execute(
+            '''DELETE FROM positions WHERE id IN (
+                 SELECT id FROM (
+                   SELECT id, szi, raw_json,
+                          LAG(szi) OVER (PARTITION BY address, dex, coin ORDER BY time_ms, id) AS prev_szi
+                   FROM positions
+                 )
+                 WHERE raw_json = '{}'
+                   AND ABS(COALESCE(szi, 0)) <= ?
+                   AND prev_szi IS NOT NULL
+                   AND ABS(COALESCE(prev_szi, 0)) <= ?
+               )''',
+            (EPS, EPS),
+        )
+        spot_cur = c.execute(
+            '''DELETE FROM spot_snapshots WHERE id IN (
+                 SELECT id FROM (
+                   SELECT id, total, raw_json,
+                          LAG(total) OVER (PARTITION BY address, coin ORDER BY time_ms, id) AS prev_total
+                   FROM spot_snapshots
+                 )
+                 WHERE raw_json = '{}'
+                   AND ABS(COALESCE(total, 0)) <= ?
+                   AND prev_total IS NOT NULL
+                   AND ABS(COALESCE(prev_total, 0)) <= ?
+               )''',
+            (EPS, EPS),
+        )
+        pos_deleted = max(0, int(pos_cur.rowcount or 0))
+        spot_deleted = max(0, int(spot_cur.rowcount or 0))
+
+    if vacuum and (pos_deleted + spot_deleted) > 0:
+        conn = sqlite3.connect(Path(db_path), timeout=30, isolation_level=None)
+        try:
+            conn.execute('PRAGMA busy_timeout=30000')
+            conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            conn.execute('VACUUM')
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            conn.close()
+    return pos_deleted, spot_deleted
 
 
 def set_status(db_path: str, key: str, value: Any):

@@ -476,7 +476,7 @@ def wallet_admin():
 
 def dingtalk_page():
     st.subheader("钉钉通知设置")
-    st.caption("只对钱包管理中单独开启提醒的钱包推送。每笔成交会发送 A 模式逐笔提醒；同一钱包、DEX、合约及持仓方向在连续成交静默 10 秒后，另发送 B 模式合并提醒。历史补录仅对最近 3 分钟内的新成交提醒，避免首次同步刷屏。")
+    st.caption("只对钱包管理中单独开启提醒的钱包推送。现货逐笔提醒；永续按同一钱包、DEX、合约汇总，连续成交静默 10 秒后只发送一条，单笔使用逐笔模板，多笔使用合并模板。历史补录仅对最近 3 分钟内的新成交提醒，避免首次同步刷屏。")
     settings=get_dingtalk_settings(DB_PATH)
     configured=bool(settings.get("webhook"))
     st.write("机器人状态："+("已配置" if configured else "尚未配置"))
@@ -509,7 +509,7 @@ def dingtalk_page():
     status=get_status(DB_PATH)
     st.caption("最近成功推送："+status.get("dingtalk_last_success_utc","尚无记录"))
     if status.get("dingtalk_last_error"):st.error("最近推送错误："+status["dingtalk_last_error"])
-    st.markdown("**提醒内容**\n\n- **模式 A｜逐笔成交：** 每个 fill 单独推送，保留执行细节。\n- **模式 B｜合并仓位：** 同钱包、同 DEX、同合约、同持仓方向的连续成交合并，展示笔数、累计数量、加权均价和仓位变化；最后一笔成交后静默 10 秒发送。\n\n两种模式同时启用；钱包管理里的提醒开关控制该钱包是否同时接收两种提醒。")
+    st.markdown("**提醒内容**\n\n- **现货｜逐笔成交：** 每个 fill 单独推送，保留执行细节。\n- **永续｜10 秒合并：** 同钱包、同 DEX、同合约的连续成交不按多空或加减仓方向拆分，最后一笔后静默 10 秒只发送一条；单笔展示成交详情，多笔展示笔数、累计数量、加权均价和仓位变化。\n\n钱包管理里的提醒开关控制该钱包是否接收提醒。")
     st.info("Webhook 和加签密钥保存在服务器 SQLite 数据库中，不写入 GitHub 源码；请勿把机器人地址或密钥发到公开仓库。")
 
 if page=="全局总览":global_page()

@@ -94,7 +94,7 @@ class DingTalkDatabaseTests(unittest.TestCase):
         set_dingtalk_setting(self.db, "webhook", "https://oapi.dingtalk.com/robot/send?access_token=test")
         self.assertTrue(list_wallets(self.db)[0]["notify_enabled"])
         fill = {
-            "coin": "BTC",
+            "coin": "@182",
             "time": int(time.time() * 1000),
             "tid": "123",
             "oid": "456",
@@ -117,30 +117,50 @@ class DingTalkDatabaseTests(unittest.TestCase):
         self.assertFalse(list_wallets(self.db)[0]["notify_enabled"])
         self.assertEqual(get_dingtalk_settings(self.db), {})
 
-    def test_fill_queues_individual_and_position_batch_notifications(self):
+    def test_perp_fills_wait_and_merge_across_position_directions(self):
         address = "0x" + "4" * 40
         save_wallet(self.db, address, "批量测试", True, "")
         set_wallet_notify(self.db, address, True)
         set_dingtalk_setting(self.db, "webhook", "https://oapi.dingtalk.com/robot/send?access_token=test")
         base = {
             "coin": "BTC", "time": int(time.time() * 1000), "side": "B",
-            "px": "90000", "sz": "0.1", "startPosition": "0",
+            "px": "90000", "sz": "1", "startPosition": "-1",
         }
         first = dict(base, tid="first", oid="10")
-        second = dict(base, tid="second", oid="11", time=base["time"] + 1000, startPosition="0.1")
+        second = dict(base, tid="second", oid="11", time=base["time"] + 1000, startPosition="0")
         self.assertTrue(save_fill(self.db, address, "", first, notify=True))
         self.assertTrue(save_fill(self.db, address, "", second, notify=True))
-        job = next_notification(self.db)
-        self.assertEqual(job["kind"], "fill")
-        finish_notification(self.db, job["id"], kind=job["kind"])
-        job = next_notification(self.db)
-        self.assertEqual(job["kind"], "fill")
-        finish_notification(self.db, job["id"], kind=job["kind"])
+        self.assertIsNone(next_notification(self.db))
         with connect(self.db) as db:
-            db.execute("UPDATE notification_batches SET updated_at=?",(time.time()-11,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM notification_outbox").fetchone()[0], 0)
+            batches = db.execute("SELECT direction,payloads FROM notification_batches").fetchall()
+            self.assertEqual(len(batches), 1)
+            self.assertEqual(batches[0]["direction"], "MIXED")
+            self.assertEqual(len(__import__("json").loads(batches[0]["payloads"])), 2)
+            db.execute("UPDATE notification_batches SET updated_at=?", (time.time() - 11,))
         job = next_notification(self.db)
         self.assertEqual(job["kind"], "batch")
-        self.assertEqual(len(__import__("json").loads(job["payloads"])), 2)
+        finish_notification(self.db, job["id"], kind=job["kind"])
+        self.assertIsNone(next_notification(self.db))
+
+    def test_single_perp_fill_is_sent_after_batching_window(self):
+        address = "0x" + "6" * 40
+        save_wallet(self.db, address, "单笔测试", True, "")
+        set_wallet_notify(self.db, address, True)
+        set_dingtalk_setting(self.db, "webhook", "https://oapi.dingtalk.com/robot/send?access_token=test")
+        fill = {
+            "coin": "BTC", "time": int(time.time() * 1000), "tid": "single",
+            "side": "B", "px": "90000", "sz": "0.1", "startPosition": "0",
+        }
+        save_fill(self.db, address, "", fill, notify=True)
+        self.assertIsNone(next_notification(self.db))
+        with connect(self.db) as db:
+            db.execute("UPDATE notification_batches SET updated_at=?", (time.time() - 11,))
+        job = next_notification(self.db)
+        self.assertEqual(job["kind"], "batch")
+        self.assertEqual(len(__import__("json").loads(job["payloads"])), 1)
+        finish_notification(self.db, job["id"], kind=job["kind"])
+        self.assertIsNone(next_notification(self.db))
 
 
 class MarketTypeStorageTests(unittest.TestCase):

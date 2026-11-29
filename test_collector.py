@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,6 +113,18 @@ class CollectorAndDingTalkTests(unittest.TestCase):
         self.assertIn("混合方向", md)
         self.assertNotIn("1970-01-01", md)
         self.assertIn("0xaaaaaa", md)
+
+    def test_single_fill_batch_uses_individual_message_template(self):
+        payload = {
+            "coin": "BTC", "time": 1760000001000, "tid": "1", "side": "B",
+            "px": "100", "sz": "1", "startPosition": "0", "wallet_label": "大户",
+        }
+        title, md = collector._notification_markdown({
+            "kind": "batch", "payloads": json.dumps([payload]),
+        })
+        self.assertIn("开多", title)
+        self.assertIn("Hyperliquid 交易提醒", md)
+        self.assertNotIn("仓位合并提醒", md)
 
 
 if __name__ == "__main__":

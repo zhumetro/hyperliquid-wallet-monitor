@@ -278,6 +278,13 @@ def collect_round(
     return errors
 
 
+def _notification_markdown(job: dict) -> tuple[str, str]:
+    if job.get('kind') == 'batch':
+        fills = json.loads(job['payloads'])
+        return fill_markdown(fills[0]) if len(fills) == 1 else batch_markdown(fills)
+    return fill_markdown(json.loads(job['payload']))
+
+
 class DingTalkNotificationWorker(threading.Thread):
     def __init__(self, db_path: str | None = None):
         super().__init__(daemon=True)
@@ -298,11 +305,7 @@ class DingTalkNotificationWorker(threading.Thread):
                 if not job:
                     self.stop_event.wait(2)
                     continue
-                if job.get('kind') == 'batch':
-                    title, markdown = batch_markdown(json.loads(job['payloads']))
-                else:
-                    payload = json.loads(job['payload'])
-                    title, markdown = fill_markdown(payload)
+                title, markdown = _notification_markdown(job)
                 send_markdown(webhook, secret, title, markdown)
                 finish_notification(self.db_path, job['id'], kind=job.get('kind', 'fill'))
                 set_status(self.db_path, 'dingtalk_last_success_utc', datetime.now(timezone.utc).isoformat())

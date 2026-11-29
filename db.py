@@ -264,7 +264,7 @@ def next_notification(db_path: str) -> dict | None:
             if not r:
                 return None
             job = dict(r)
-            if len(json.loads(job['payloads'])) < 2:
+            if not json.loads(job['payloads']):
                 c.execute(
                     "UPDATE notification_batches SET status='SENT',sent_at=CURRENT_TIMESTAMP WHERE id=?",
                     (job['id'],),
@@ -341,11 +341,12 @@ def _insert_fill_locked(
             fill_id = c.execute('SELECT last_insert_rowid()').fetchone()[0]
             payload = dict(f)
             payload.update({'address': addr, 'dex': dex_val, 'wallet_label': wallet_row['label'] or ''})
-            c.execute(
-                'INSERT OR IGNORE INTO notification_outbox(fill_id,payload) VALUES(?,?)',
-                (int(fill_id), json.dumps(payload, ensure_ascii=False)),
-            )
-            if mtype != 'SPOT':
+            if mtype == 'SPOT':
+                c.execute(
+                    'INSERT OR IGNORE INTO notification_outbox(fill_id,payload) VALUES(?,?)',
+                    (int(fill_id), json.dumps(payload, ensure_ascii=False)),
+                )
+            else:
                 before = _num(f.get('startPosition'))
                 size = abs(_num(f.get('sz')) or 0.0)
                 side = str(f.get('side') or '').upper()
@@ -366,10 +367,10 @@ def _insert_fill_locked(
                     phase = 'REDUCE'
                 dir_key = f'{direction}:{phase}'
                 batch = c.execute(
-                    "SELECT id,payloads FROM notification_batches "
-                    "WHERE address=? AND dex=? AND coin=? AND direction=? AND status='PENDING' AND updated_at>? "
+                    "SELECT id,payloads,direction FROM notification_batches "
+                    "WHERE address=? AND dex=? AND coin=? AND status='PENDING' AND updated_at>? "
                     "ORDER BY id DESC LIMIT 1",
-                    (addr, dex_val, coin, dir_key, now_sec - 10),
+                    (addr, dex_val, coin, now_sec - 10),
                 ).fetchone()
                 merged = False
                 if batch:
@@ -377,9 +378,10 @@ def _insert_fill_locked(
                     last_t = int(items[-1].get('time', items[-1].get('timestamp', 0)) or 0) if items else 0
                     if not last_t or not fill_time_ms or abs(fill_time_ms - last_t) <= 15000:
                         items.append(payload)
+                        batch_direction = batch['direction'] if batch['direction'] == dir_key else 'MIXED'
                         c.execute(
-                            'UPDATE notification_batches SET payloads=?,updated_at=? WHERE id=?',
-                            (json.dumps(items, ensure_ascii=False), now_sec, batch['id']),
+                            'UPDATE notification_batches SET payloads=?,direction=?,updated_at=? WHERE id=?',
+                            (json.dumps(items, ensure_ascii=False), batch_direction, now_sec, batch['id']),
                         )
                         merged = True
                 if not merged:

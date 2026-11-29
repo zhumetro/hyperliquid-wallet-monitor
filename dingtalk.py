@@ -130,22 +130,31 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
     notional = px * size
     dex = str(fill.get("dex") or "")
 
+    market = f"现货交易对 · {coin}" if is_spot else f"{'HIP-3 永续' if dex else '主站永续'} · {coin}"
+    holding_label = "持有量" if is_spot else "仓位"
     lines = [
-        f"### Hyperliquid 交易提醒 · {coin} {side_label} · {action}",
-        f"> 钱包：{wallet_text}",
-        f"> 市场：现货交易对 {coin}" if is_spot else f"> 合约：{coin}",
+        f"### {coin}｜{side_label} · {action}",
+        "**Hyperliquid 交易提醒**",
+        "",
+        f"> **钱包**　{wallet_text}",
+        f"> **市场**　{market}",
     ]
     if dex:
-        lines.append(f"> DEX：{dex}")
+        lines.append(f"> **DEX**　{dex}")
     lines.extend([
-        f"> 买卖方向：**{side_label}**",
-        f"> {'资产变化' if is_spot else '仓位动作'}：**{action}**",
-        f"> 成交价格：{px:,.8g}",
-        f"> 成交数量：{size:,.8g}",
-        f"> 成交金额：${notional:,.2f}",
-        f"> 成交前持有量：{before:,.8g}" if is_spot and before is not None else f"> 成交前仓位：{before:,.8g}" if before is not None else "> 成交前数量：未知" if is_spot else "> 成交前仓位：未知",
-        f"> 成交后持有量：{after:,.8g}" if is_spot and after is not None else f"> 成交后仓位：{after:,.8g}" if after is not None else "> 成交后数量：未知" if is_spot else "> 成交后仓位：未知",
-        f"> 成交时间：{time_text}",
+        "",
+        "---",
+        "",
+        "**成交详情**",
+        f"- 成交价格：**{px:,.8g}**",
+        f"- 成交数量：**{size:,.8g}**",
+        f"- 成交金额：**${notional:,.2f}**",
+        "",
+        f"**{holding_label}变化**",
+        f"- 成交前{holding_label}：{before:,.8g}" if before is not None else f"- 成交前{holding_label}：未知",
+        f"- **成交后{holding_label}：{after:,.8g}**" if after is not None else f"- 成交后{holding_label}：未知",
+        "",
+        f"> {time_text}",
     ])
     title = f"{coin} {side_label} · {action}"
     return title, "\n".join(lines)
@@ -208,20 +217,34 @@ def batch_markdown(fills: list[dict]) -> tuple[str, str]:
         action_label = "加仓"
     else:
         action_label = "减仓/平仓"
-    title = f"{coin} 仓位合并提醒 · {len(ordered)} 笔"
+    title = f"{coin} {action_label} · {len(ordered)} 笔合并"
+    market = f"{'HIP-3 永续' if dex else '主站永续'} · {coin}"
     lines = [
-        f"### Hyperliquid 仓位合并提醒 · {coin}",
-        f"> 钱包：{wallet_text}",
-        f"> 合约：{coin}",
-        f"> DEX：{dex or '默认 Perp'}",
-        f"> 成交笔数：**{len(ordered)}**",
-        f"> 成交方向：{side_label}",
-        f"> 仓位动作：**{action_label}**",
-        f"> 累计成交数量：**{total:,.8g}**",
-        f"> 加权成交均价：**{avg:,.8g}**",
-        f"> 成交前仓位：{_number(before):,.8g}" if before not in (None, "") else "> 成交前仓位：未知",
-        f"> 最后一笔成交后仓位：{after:,.8g}" if after is not None else "> 最后一笔成交后仓位：未知",
-        f"> 成交时间范围：{start} — {end}",
-        "> 合并窗口：连续成交静默 10 秒后发送",
+        f"### {coin}｜{action_label}",
+        f"**Hyperliquid 仓位合并提醒 · {len(ordered)} 笔**",
+        "",
+        f"> **钱包**　{wallet_text}",
+        f"> **市场**　{market}",
     ]
+    if dex:
+        lines.append(f"> **DEX**　{dex}")
+    lines.extend([
+        "",
+        "---",
+        "",
+        "**成交汇总**",
+        f"- 成交笔数：**{len(ordered)} 笔**",
+        f"- 成交方向：**{side_label}**",
+        f"- 累计成交数量：**{total:,.8g}**",
+        f"- 加权成交均价：**{avg:,.8g}**",
+        "",
+        "**仓位变化**",
+        f"- 成交前仓位：{_number(before):,.8g}" if before not in (None, "") else "- 成交前仓位：未知",
+        f"- **最后一笔成交后仓位：{after:,.8g}**" if after is not None else "- 最后一笔成交后仓位：未知",
+        "",
+        "---",
+        "",
+        f"> {start} — {end}",
+        "> 连续成交静默 10 秒后合并发送",
+    ])
     return title, "\n".join(lines)

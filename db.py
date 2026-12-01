@@ -785,7 +785,10 @@ def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
                     after = before + delta
 
                     if cyc and abs(before - pos) > 1e-8:
-                        cyc['note'] = (cyc['note'] + '；' if cyc['note'] else '') + '仓位断点：本笔按 startPosition 继续计算'
+                        gap_note = '仓位断点：本笔按 startPosition 继续计算'
+                        # A cycle-level warning only needs to appear once, even with many gaps.
+                        if gap_note not in cyc['note']:
+                            cyc['note'] = (cyc['note'] + '；' if cyc['note'] else '') + gap_note
                     if cyc is None and abs(before) > EPS:
                         cyc = new_cycle(
                             'LONG' if before > 0 else 'SHORT',

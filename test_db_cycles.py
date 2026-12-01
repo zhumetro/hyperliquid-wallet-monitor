@@ -85,6 +85,36 @@ class DbCoreAndCycleTests(unittest.TestCase):
             spot_rows = c.execute("SELECT time_ms,total FROM spot_snapshots WHERE address=? ORDER BY id", (self.addr,)).fetchall()
         self.assertEqual([(r["time_ms"], float(r["total"])) for r in spot_rows], [(1000, 10.0), (2000, 0.0)])
 
+    def test_repeated_position_gaps_have_one_note_and_preserve_cycle_totals(self):
+        gap_note = "仓位断点：本笔按 startPosition 继续计算"
+        for historical in (False, True):
+            coin = "xyz:HISTORY" if historical else "xyz:PLTR"
+            fills = [
+                {"coin": coin, "time": 1000 + i, "tid": str(i + 1), "side": "A",
+                 "px": "100", "sz": "1", "startPosition": str(-2 * i - int(historical)),
+                 "fee": "0.1", "closedPnl": "0"}
+                for i in range(90)
+            ]
+            save_fills(self.db, self.addr, fills)
+            for _ in range(2):  # Rebuilds must produce the same compact note.
+                rebuild_trade_cycles(self.db, self.addr)
+                with connect(self.db) as c:
+                    cycles = c.execute("SELECT * FROM trade_cycles WHERE coin=?", (coin,)).fetchall()
+                self.assertEqual(len(cycles), 1)
+                cycle = cycles[0]
+                self.assertEqual(cycle["raw_note"].count(gap_note), 1)
+                self.assertEqual("历史仓位接续" in cycle["raw_note"], historical)
+                self.assertEqual(cycle["status"], "OPEN")
+                self.assertEqual(cycle["direction"], "SHORT")
+                self.assertEqual(cycle["fill_count"], 90)
+                self.assertAlmostEqual(cycle["fees"], 9)
+                self.assertEqual(cycle["realized_pnl"], 0)
+                self.assertEqual(cycle["opened_size"], 90)
+                if historical:
+                    self.assertIsNone(cycle["avg_entry_px"])
+                else:
+                    self.assertEqual(cycle["avg_entry_px"], 100)
+
     def test_update_cursor_is_partial_and_atomic(self):
         update_cursor(self.db, self.addr, "", last_snapshot_ms=1111)
         update_cursor(self.db, self.addr, "", last_ledger_poll_ms=2222)

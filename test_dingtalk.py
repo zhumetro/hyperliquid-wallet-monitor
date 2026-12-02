@@ -20,7 +20,7 @@ from db import (
     connect,
     save_spot_snapshot,
 )
-from dingtalk import fill_markdown, signed_webhook
+from dingtalk import batch_markdown, fill_markdown, signed_webhook
 
 
 class DingTalkMessageTests(unittest.TestCase):
@@ -76,6 +76,45 @@ class DingTalkMessageTests(unittest.TestCase):
         self.assertIn("成交后仓位：1.5", message)
         self.assertIn("xyz:SOXL", message)
         self.assertIn("Hyperliquid 交易提醒", message)
+
+    def test_hip4_hash_coin_is_formatted_as_spot(self):
+        title, message = fill_markdown({
+            "coin": "#199900",
+            "side": "B",
+            "startPosition": "0",
+            "sz": "34",
+            "px": "0.768",
+            "time": int(time.time() * 1000),
+        })
+        self.assertIn("现货买入", title)
+        self.assertIn("现货交易对", message)
+
+    def test_batch_markdown_chains_same_ms_fills_ignoring_random_tid_and_labels_direction(self):
+        ts = int(time.time() * 1000)
+        # Scrambled random tids for a same-ms short open 0 -> -3 -> -7 -> -10
+        fills = [
+            {"coin": "NEAR", "time": ts, "tid": "100", "side": "A", "px": "5.0", "sz": "3", "startPosition": "-7"},
+            {"coin": "NEAR", "time": ts, "tid": "900", "side": "A", "px": "5.2", "sz": "3", "startPosition": "0"},
+            {"coin": "NEAR", "time": ts, "tid": "500", "side": "A", "px": "5.1", "sz": "4", "startPosition": "-3"},
+        ]
+        title, msg = batch_markdown(fills)
+        self.assertIn("开空", title)
+        self.assertIn("成交前仓位：0", msg)
+        self.assertIn("最后一笔成交后仓位：-10", msg)
+
+        # Round-trip 0 -> +2 -> 0 within batch window must not be labeled 开仓/加仓
+        rt_title, _ = batch_markdown([
+            {"coin": "BTC", "time": ts, "tid": "20", "side": "B", "px": "90000", "sz": "2", "startPosition": "0"},
+            {"coin": "BTC", "time": ts + 500, "tid": "10", "side": "A", "px": "90100", "sz": "2", "startPosition": "2"},
+        ])
+        self.assertIn("开仓并平仓", rt_title)
+
+        # Flip +2 -> -1
+        flip_title, _ = batch_markdown([
+            {"coin": "ETH", "time": ts, "tid": "30", "side": "A", "px": "3000", "sz": "2", "startPosition": "2"},
+            {"coin": "ETH", "time": ts + 100, "tid": "25", "side": "A", "px": "3000", "sz": "1", "startPosition": "0"},
+        ])
+        self.assertIn("反手：平多开空", flip_title)
 
 
 class DingTalkDatabaseTests(unittest.TestCase):

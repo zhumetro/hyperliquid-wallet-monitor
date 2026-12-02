@@ -152,6 +152,77 @@ class DbCoreAndCycleTests(unittest.TestCase):
         self.assertAlmostEqual(second["opened_size"], 1.0)
         self.assertEqual(second["start_fill_id"], first["end_fill_id"])
 
+    def test_same_ms_random_tid_and_scrambled_id_chains_by_position(self):
+        # Hyperliquid tid is a random 50-bit integer (not monotonic) and WS/REST can insert out of order.
+        # Real short open 0 -> -3 -> -6 -> -10 at t=1000, then full close -10 -> -4 -> 0 at t=2000.
+        save_fills(self.db, self.addr, [
+            # Scrambled insertion order AND non-monotonic random tids at t=1000
+            {"coin": "NEAR", "time": 1000, "tid": "111111111111", "oid": "1", "side": "A", "px": "5.0", "sz": "4", "startPosition": "-6", "fee": "0.4", "closedPnl": "0"},
+            {"coin": "NEAR", "time": 1000, "tid": "999999999999", "oid": "1", "side": "A", "px": "5.2", "sz": "3", "startPosition": "0", "fee": "0.3", "closedPnl": "0"},
+            {"coin": "NEAR", "time": 1000, "tid": "555555555555", "oid": "1", "side": "A", "px": "5.1", "sz": "3", "startPosition": "-3", "fee": "0.3", "closedPnl": "0"},
+            # Scrambled close at t=2000 where final close-to-0 has SMALLER tid than partial close
+            {"coin": "NEAR", "time": 2000, "tid": "100000000001", "oid": "2", "side": "B", "px": "4.0", "sz": "4", "startPosition": "-4", "fee": "0.4", "closedPnl": "4.4"},
+            {"coin": "NEAR", "time": 2000, "tid": "888888888888", "oid": "2", "side": "B", "px": "4.1", "sz": "6", "startPosition": "-10", "fee": "0.6", "closedPnl": "6.0"},
+        ])
+        rebuild_trade_cycles(self.db, self.addr)
+        with connect(self.db) as c:
+            cycles = [dict(r) for r in c.execute("SELECT * FROM trade_cycles WHERE coin='NEAR' ORDER BY id").fetchall()]
+        self.assertEqual(len(cycles), 1)
+        cyc = cycles[0]
+        self.assertEqual(cyc["direction"], "SHORT")
+        self.assertEqual(cyc["status"], "CLOSED")
+        self.assertEqual(cyc["raw_note"], "")
+        self.assertEqual(cyc["fill_count"], 5)
+        self.assertAlmostEqual(cyc["opened_size"], 10.0)
+        self.assertAlmostEqual(cyc["closed_size"], 10.0)
+        self.assertAlmostEqual(cyc["realized_pnl"], 10.4)
+        self.assertAlmostEqual(cyc["fees"], 2.0)
+        self.assertAlmostEqual(cyc["avg_entry_px"], (5.2 * 3 + 5.1 * 3 + 5.0 * 4) / 10.0)
+        self.assertAlmostEqual(cyc["exit_avg_px"], (4.1 * 6 + 4.0 * 4) / 10.0)
+
+    def test_gap_reset_to_zero_and_opposite_direction_preserve_broken_cycle(self):
+        # Case A: OPEN LONG (+2) followed by missing close, then new SHORT from 0 -> -3
+        save_fills(self.db, self.addr, [
+            {"coin": "ETH", "time": 1000, "tid": "1", "side": "B", "px": "3000", "sz": "2", "startPosition": "0", "fee": "1.5", "closedPnl": "0"},
+            {"coin": "ETH", "time": 5000, "tid": "2", "side": "A", "px": "3100", "sz": "3", "startPosition": "0", "fee": "2.0", "closedPnl": "0"},
+        ])
+        # Case B: OPEN LONG (+5) followed by missing close+open, then SHORT add (-4 -> -6)
+        save_fills(self.db, self.addr, [
+            {"coin": "SOL", "time": 1000, "tid": "3", "side": "B", "px": "100", "sz": "5", "startPosition": "0", "fee": "1.0", "closedPnl": "0"},
+            {"coin": "SOL", "time": 5000, "tid": "4", "side": "A", "px": "120", "sz": "2", "startPosition": "-4", "fee": "0.8", "closedPnl": "0"},
+        ])
+        rebuild_trade_cycles(self.db, self.addr)
+        with connect(self.db) as c:
+            eth_cycles = [dict(r) for r in c.execute("SELECT * FROM trade_cycles WHERE coin='ETH' ORDER BY id").fetchall()]
+            sol_cycles = [dict(r) for r in c.execute("SELECT * FROM trade_cycles WHERE coin='SOL' ORDER BY id").fetchall()]
+
+        self.assertEqual(len(eth_cycles), 2)
+        self.assertEqual((eth_cycles[0]["direction"], eth_cycles[0]["status"]), ("LONG", "BROKEN"))
+        self.assertAlmostEqual(eth_cycles[0]["fees"], 1.5)
+        self.assertIn("缺失平仓记录", eth_cycles[0]["raw_note"])
+        self.assertIsNotNone(eth_cycles[0]["end_fill_id"])
+        self.assertEqual((eth_cycles[1]["direction"], eth_cycles[1]["status"]), ("SHORT", "OPEN"))
+        self.assertAlmostEqual(eth_cycles[1]["opened_size"], 3.0)
+
+        self.assertEqual(len(sol_cycles), 2)
+        self.assertEqual((sol_cycles[0]["direction"], sol_cycles[0]["status"]), ("LONG", "BROKEN"))
+        self.assertAlmostEqual(sol_cycles[0]["opened_size"], 5.0)
+        self.assertIn("缺失平仓/反手记录", sol_cycles[0]["raw_note"])
+        self.assertEqual((sol_cycles[1]["direction"], sol_cycles[1]["status"]), ("SHORT", "OPEN"))
+        self.assertIsNone(sol_cycles[1]["avg_entry_px"])  # incomplete continuation
+        self.assertAlmostEqual(sol_cycles[1]["opened_size"], 2.0)
+
+    def test_hip4_outcome_market_hash_coin_is_spot_and_excluded_from_perp_cycles(self):
+        save_fills(self.db, self.addr, [
+            {"coin": "#199900", "time": 1000, "tid": "1", "side": "B", "dir": "Buy", "px": "0.76", "sz": "34", "startPosition": "0", "fee": "0", "closedPnl": "0"},
+        ])
+        rebuild_trade_cycles(self.db, self.addr)
+        with connect(self.db) as c:
+            mtype = c.execute("SELECT market_type FROM fills WHERE coin='#199900'").fetchone()[0]
+            cyc_n = c.execute("SELECT COUNT(*) FROM trade_cycles WHERE coin='#199900'").fetchone()[0]
+        self.assertEqual(mtype, "SPOT")
+        self.assertEqual(cyc_n, 0)
+
     def test_latest_wallet_equity_combines_multi_dex_and_free_spot_usdc(self):
         save_snapshot(self.db, self.addr, "", {
             "marginSummary": {"accountValue": "10000", "totalNtlPos": "25000"}, "assetPositions": []

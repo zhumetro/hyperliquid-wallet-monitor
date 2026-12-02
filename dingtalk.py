@@ -78,7 +78,7 @@ def _wallet_display(fill: dict) -> str:
 
 def fill_markdown(fill: dict) -> tuple[str, str]:
     coin = str(fill.get("coin") or "未知资产")
-    is_spot = coin.startswith("@") or "/" in coin
+    is_spot = coin.startswith(("@", "#")) or "/" in coin
     side = str(fill.get("side") or "").upper()
     if side in ("B", "BUY"):
         side_label = "买入"
@@ -101,21 +101,23 @@ def fill_markdown(fill: dict) -> tuple[str, str]:
 
     if after is None:
         action = "仓位变化待核验"
-    elif abs(before) < 1e-10:
-        action = "开多" if after > 0 else "开空" if after < 0 else "仓位变化待核验"
-    elif before > 0:
+    elif abs(before) <= 1e-10:
+        action = "开多" if after > 1e-10 else "开空" if after < -1e-10 else "仓位变化待核验"
+    elif before > 1e-10:
         action = (
             "加多" if after > before + 1e-10
-            else "减多" if after > 1e-10
+            else "减多" if (after > 1e-10 and after < before - 1e-10)
             else "反手：平多开空" if after < -1e-10
-            else "平多"
+            else "平多" if abs(after) <= 1e-10
+            else "仓位变化待核验"
         )
     else:
         action = (
             "加空" if after < before - 1e-10
-            else "减空" if after < -1e-10
+            else "减空" if (after < -1e-10 and after > before + 1e-10)
             else "反手：平空开多" if after > 1e-10
-            else "平空"
+            else "平空" if abs(after) <= 1e-10
+            else "仓位变化待核验"
         )
 
     if is_spot:
@@ -167,16 +169,125 @@ def _number(value) -> float:
         return 0.0
 
 
-def _fill_sort_key(item: dict) -> tuple[int, int, str]:
-    ts = int(item.get("time", item.get("timestamp", 0)) or 0)
-    raw_tid = str(item.get("tid") or "")
-    return (ts, int(raw_tid) if raw_tid.isdigit() else 0, raw_tid)
+def _optional_number(value) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _signed_delta(item: dict) -> float | None:
+    sz = _optional_number(item.get("sz"))
+    if sz is None:
+        return None
+    side = str(item.get("side") or "").upper()
+    if side in ("B", "BUY"):
+        return abs(sz)
+    if side in ("A", "SELL"):
+        return -abs(sz)
+    return None
+
+
+def _order_batch_fills(fills: list[dict]) -> list[dict]:
+    """Order fills chronologically; within the same millisecond, chain by startPosition -> endPosition
+    (Hyperliquid tid is a random 50-bit integer, not a sequence number)."""
+    if len(fills) <= 1:
+        return list(fills)
+    gap_eps = 1e-8
+    eps = 1e-10
+    indexed = sorted(
+        enumerate(fills),
+        key=lambda pair: (int(pair[1].get("time", pair[1].get("timestamp", 0)) or 0), pair[0]),
+    )
+    ordered: list[dict] = []
+    pos: float | None = None
+    n = len(indexed)
+    i = 0
+    while i < n:
+        ts = int(indexed[i][1].get("time", indexed[i][1].get("timestamp", 0)) or 0)
+        j = i + 1
+        while j < n and int(indexed[j][1].get("time", indexed[j][1].get("timestamp", 0)) or 0) == ts:
+            j += 1
+        if j - i == 1:
+            r = indexed[i][1]
+            ordered.append(r)
+            sp = _optional_number(r.get("startPosition"))
+            delta = _signed_delta(r)
+            if sp is not None and delta is not None:
+                pos = sp + delta
+            elif pos is not None and delta is not None:
+                pos = pos + delta
+            i = j
+            continue
+
+        remaining = []
+        for _, r in indexed[i:j]:
+            sp = _optional_number(r.get("startPosition"))
+            delta = _signed_delta(r)
+            after = (sp + delta) if (sp is not None and delta is not None) else None
+            remaining.append((r, sp, delta, after))
+
+        cur_pos = pos
+        while remaining:
+            def _continues(idx: int) -> bool:
+                af = remaining[idx][3]
+                if af is None:
+                    return False
+                return any(
+                    k != idx and sp2 is not None and abs(sp2 - af) <= gap_eps
+                    for k, (_, sp2, _, _) in enumerate(remaining)
+                )
+
+            pick_idx: int | None = None
+            if cur_pos is not None:
+                matches = [
+                    k for k, (_, sp, _, _) in enumerate(remaining)
+                    if sp is not None and abs(sp - cur_pos) <= gap_eps
+                ]
+                if len(matches) == 1:
+                    pick_idx = matches[0]
+                elif len(matches) > 1:
+                    pick_idx = next((k for k in matches if _continues(k)), matches[0])
+
+            if pick_idx is None:
+                heads = []
+                for k, (_, sp, _, _) in enumerate(remaining):
+                    if sp is None:
+                        continue
+                    out_deg = sum(1 for _, sp2, _, _ in remaining if sp2 is not None and abs(sp2 - sp) <= gap_eps)
+                    in_deg = sum(1 for _, _, _, af2 in remaining if af2 is not None and abs(af2 - sp) <= gap_eps)
+                    if out_deg > in_deg:
+                        heads.append(k)
+                if heads:
+                    if cur_pos is None or abs(cur_pos) <= eps:
+                        zero_heads = [k for k in heads if abs(remaining[k][1]) <= eps]
+                        pool = zero_heads if zero_heads else heads
+                    else:
+                        pool = heads
+                    pick_idx = next((k for k in pool if _continues(k)), pool[0])
+                else:
+                    zeros = [k for k, (_, sp, _, _) in enumerate(remaining) if sp is not None and abs(sp) <= eps]
+                    pool = zeros if zeros else list(range(len(remaining)))
+                    pick_idx = next((k for k in pool if _continues(k)), pool[0])
+
+            r, _, delta, after = remaining.pop(pick_idx)
+            ordered.append(r)
+            if after is not None:
+                cur_pos = after
+            elif cur_pos is not None and delta is not None:
+                cur_pos = cur_pos + delta
+
+        pos = cur_pos
+        i = j
+    return ordered
 
 
 def batch_markdown(fills: list[dict]) -> tuple[str, str]:
     if not fills:
         return "Hyperliquid 仓位合并提醒", "没有可展示的成交。"
-    ordered = sorted(fills, key=_fill_sort_key)
+    ordered = _order_batch_fills(fills)
     first, last = ordered[0], ordered[-1]
     sizes = [abs(_number(x.get("sz"))) for x in ordered]
     total = sum(sizes)
@@ -205,18 +316,31 @@ def batch_markdown(fills: list[dict]) -> tuple[str, str]:
     valid_times = [int(x.get("time", x.get("timestamp", 0)) or 0) for x in ordered if int(x.get("time", x.get("timestamp", 0)) or 0) > 0]
     start = datetime.fromtimestamp(min(valid_times) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if valid_times else "未知"
     end = datetime.fromtimestamp(max(valid_times) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC") if valid_times else "未知"
-    before_num = _number(before) if before not in (None, "") else None
+    before_num = _optional_number(before)
     after_num = after
+    eps = 1e-10
     if before_num is None or after_num is None:
         action_label = "仓位动作待核验"
-    elif abs(before_num) < 1e-10:
-        action_label = "开仓/加仓"
-    elif before_num * after_num < 0:
-        action_label = "反手"
-    elif abs(after_num) > abs(before_num):
-        action_label = "加仓"
+    elif abs(before_num) <= eps:
+        action_label = "开多" if after_num > eps else "开空" if after_num < -eps else "开仓并平仓"
+    elif before_num > eps:
+        if after_num > before_num + eps:
+            action_label = "加多"
+        elif after_num > eps:
+            action_label = "减多" if after_num < before_num - eps else "多仓净持平"
+        elif after_num < -eps:
+            action_label = "反手：平多开空"
+        else:
+            action_label = "平多"
     else:
-        action_label = "减仓/平仓"
+        if after_num < before_num - eps:
+            action_label = "加空"
+        elif after_num < -eps:
+            action_label = "减空" if after_num > before_num + eps else "空仓净持平"
+        elif after_num > eps:
+            action_label = "反手：平空开多"
+        else:
+            action_label = "平空"
     title = f"{coin} {action_label} · {len(ordered)} 笔合并"
     market = f"{'HIP-3 永续' if dex else '主站永续'} · {coin}"
     lines = [

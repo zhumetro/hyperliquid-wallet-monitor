@@ -10,6 +10,7 @@ from typing import Any
 _REBUILD_LOCK = threading.RLock()
 _ALLOWED_CURSOR_COLS = frozenset({'last_fill_time_ms', 'last_ledger_poll_ms', 'last_snapshot_ms'})
 EPS = 1e-10
+GAP_EPS = 1e-8
 
 
 class _ClosingConnection(sqlite3.Connection):
@@ -41,7 +42,8 @@ def _num(v: Any) -> float | None:
 
 
 def _market_type(coin: str, dex: str) -> str:
-    if coin.startswith('@') or '/' in coin:
+    # '@' = spot pair index, '/' = spot pair name, '#' = HIP-4 outcome market (fully collateralized spot-like)
+    if coin.startswith(('@', '#')) or '/' in coin:
         return 'SPOT'
     return 'HIP3_PERP' if dex else 'PERP'
 
@@ -95,17 +97,23 @@ def init_db(db_path: str):
         if 'next_retry_at' not in batch_cols:
             c.execute('ALTER TABLE notification_batches ADD COLUMN next_retry_at REAL NOT NULL DEFAULT 0')
         # Only update mismatched rows so repeated init_db() calls never rewrite the whole fills table.
-        c.execute("UPDATE fills SET market_type='SPOT' WHERE (coin LIKE '@%' OR coin LIKE '%/%') AND market_type<>'SPOT'")
-        c.execute("UPDATE fills SET market_type='HIP3_PERP' WHERE dex<>'' AND coin NOT LIKE '@%' AND coin NOT LIKE '%/%' AND market_type<>'HIP3_PERP'")
-        c.execute("UPDATE fills SET market_type='PERP' WHERE dex='' AND coin NOT LIKE '@%' AND coin NOT LIKE '%/%' AND market_type<>'PERP'")
+        c.execute("UPDATE fills SET market_type='SPOT' WHERE (coin LIKE '@%' OR coin LIKE '#%' OR coin LIKE '%/%') AND market_type<>'SPOT'")
+        c.execute("UPDATE fills SET market_type='HIP3_PERP' WHERE dex<>'' AND coin NOT LIKE '@%' AND coin NOT LIKE '#%' AND coin NOT LIKE '%/%' AND market_type<>'HIP3_PERP'")
+        c.execute("UPDATE fills SET market_type='PERP' WHERE dex='' AND coin NOT LIKE '@%' AND coin NOT LIKE '#%' AND coin NOT LIKE '%/%' AND market_type<>'PERP'")
         c.execute("DELETE FROM trade_cycles WHERE EXISTS (SELECT 1 FROM fills f WHERE f.address=trade_cycles.address AND f.dex=trade_cycles.dex AND f.coin=trade_cycles.coin AND f.market_type='SPOT')")
         already_pruned = c.execute(
             "SELECT 1 FROM app_status WHERE key='migration:prune_redundant_tombstones_v1'"
+        ).fetchone()
+        already_rebuilt = c.execute(
+            "SELECT 1 FROM app_status WHERE key='migration:rebuild_trade_cycles_pos_chain_v1'"
         ).fetchone()
 
     if not already_pruned:
         pos_del, spot_del = prune_redundant_tombstones(db_path, vacuum=True)
         set_status(db_path, 'migration:prune_redundant_tombstones_v1', f'positions={pos_del},spot_snapshots={spot_del}')
+    if not already_rebuilt:
+        groups_rebuilt = rebuild_trade_cycles(db_path)
+        set_status(db_path, 'migration:rebuild_trade_cycles_pos_chain_v1', f'groups={groups_rebuilt}')
 
 
 def prune_redundant_tombstones(db_path: str, vacuum: bool = False) -> tuple[int, int]:
@@ -697,6 +705,122 @@ def latest_wallet_equity(db_path: str, address: str) -> dict[str, Any]:
     }
 
 
+def _fill_time_ms(r: Any) -> int:
+    if isinstance(r, dict):
+        return int(r.get('time_ms', r.get('time', r.get('timestamp', 0))) or 0)
+    return int(r['time_ms'] or 0)
+
+
+def _fill_start_pos(r: Any) -> float | None:
+    if isinstance(r, dict):
+        v = r['start_position'] if 'start_position' in r else r.get('startPosition')
+    else:
+        v = r['start_position']
+    return _num(v)
+
+
+def _fill_signed_delta(r: Any) -> float | None:
+    side = str((r.get('side') if isinstance(r, dict) else r['side']) or '').upper()
+    sz = _num(r.get('sz') if isinstance(r, dict) else r['sz'])
+    if sz is None:
+        return None
+    qty = abs(sz)
+    if side in ('B', 'BUY'):
+        return qty
+    if side in ('A', 'SELL'):
+        return -qty
+    return None
+
+
+def order_fills_chronologically(rows: list[Any]) -> list[Any]:
+    """Order fills chronologically. Within the same millisecond, chain by start_position -> end_position
+    because Hyperliquid tid is a random 50-bit ID (not sequential) and WS/REST insertion ids can interleave."""
+    if len(rows) <= 1:
+        return list(rows)
+    indexed = sorted(enumerate(rows), key=lambda pair: (_fill_time_ms(pair[1]), pair[0]))
+    ordered: list[Any] = []
+    pos: float | None = None
+    n = len(indexed)
+    i = 0
+    while i < n:
+        ts = _fill_time_ms(indexed[i][1])
+        j = i + 1
+        while j < n and _fill_time_ms(indexed[j][1]) == ts:
+            j += 1
+        if j - i == 1:
+            r = indexed[i][1]
+            ordered.append(r)
+            sp = _fill_start_pos(r)
+            delta = _fill_signed_delta(r)
+            if sp is not None and delta is not None:
+                pos = sp + delta
+            elif pos is not None and delta is not None:
+                pos = pos + delta
+            i = j
+            continue
+
+        remaining = []
+        for _, r in indexed[i:j]:
+            sp = _fill_start_pos(r)
+            delta = _fill_signed_delta(r)
+            after = (sp + delta) if (sp is not None and delta is not None) else None
+            remaining.append((r, sp, delta, after))
+
+        cur_pos = pos
+        while remaining:
+            def _continues_chain(idx: int) -> bool:
+                af = remaining[idx][3]
+                if af is None:
+                    return False
+                for k, (_, sp2, _, _) in enumerate(remaining):
+                    if k != idx and sp2 is not None and abs(sp2 - af) <= GAP_EPS:
+                        return True
+                return False
+
+            pick_idx: int | None = None
+            if cur_pos is not None:
+                matches = [
+                    k for k, (_, sp, _, _) in enumerate(remaining)
+                    if sp is not None and abs(sp - cur_pos) <= GAP_EPS
+                ]
+                if len(matches) == 1:
+                    pick_idx = matches[0]
+                elif len(matches) > 1:
+                    pick_idx = next((k for k in matches if _continues_chain(k)), matches[0])
+
+            if pick_idx is None:
+                heads: list[int] = []
+                for k, (_, sp, _, _) in enumerate(remaining):
+                    if sp is None:
+                        continue
+                    out_deg = sum(1 for _, sp2, _, _ in remaining if sp2 is not None and abs(sp2 - sp) <= GAP_EPS)
+                    in_deg = sum(1 for _, _, _, af2 in remaining if af2 is not None and abs(af2 - sp) <= GAP_EPS)
+                    if out_deg > in_deg:
+                        heads.append(k)
+                if heads:
+                    if cur_pos is None or abs(cur_pos) <= EPS:
+                        zero_heads = [k for k in heads if abs(remaining[k][1]) <= EPS]
+                        pool = zero_heads if zero_heads else heads
+                    else:
+                        pool = heads
+                    pick_idx = next((k for k in pool if _continues_chain(k)), pool[0])
+                else:
+                    zeros = [k for k, (_, sp, _, _) in enumerate(remaining) if sp is not None and abs(sp) <= EPS]
+                    pool = zeros if zeros else list(range(len(remaining)))
+                    pick_idx = next((k for k in pool if _continues_chain(k)), pool[0])
+
+            r, _, delta, after = remaining.pop(pick_idx)
+            ordered.append(r)
+            if after is not None:
+                cur_pos = after
+            elif cur_pos is not None and delta is not None:
+                cur_pos = cur_pos + delta
+
+        pos = cur_pos
+        i = j
+    return ordered
+
+
 def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
     """Rebuild position cycles. A non-zero first startPosition is a history continuation, not a known opening."""
     with _REBUILD_LOCK:
@@ -706,19 +830,25 @@ def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
             groups = c.execute(q, (address.lower(),) if address else ()).fetchall()
             for g in groups:
                 a, dex, coin = g['address'], g['dex'], g['coin']
-                rows = c.execute(
+                raw_rows = c.execute(
                     "SELECT * FROM fills WHERE address=? AND dex=? AND coin=? AND market_type<>'SPOT' "
-                    "ORDER BY time_ms, CASE WHEN tid GLOB '[0-9]*' THEN CAST(tid AS INTEGER) ELSE 0 END, tid, id",
+                    "ORDER BY time_ms, id",
                     (a, dex, coin),
                 ).fetchall()
+                rows = order_fills_chronologically(raw_rows)
                 c.execute('DELETE FROM trade_cycles WHERE address=? AND dex=? AND coin=?', (a, dex, coin))
                 cyc: dict[str, Any] | None = None
                 pos = 0.0
 
-                def finish(end: int | None, end_fill_id: int | None):
+                def append_note(target: dict[str, Any], note_text: str):
+                    if note_text and note_text not in target['note']:
+                        target['note'] = (target['note'] + '；' if target['note'] else '') + note_text
+
+                def finish(end: int | None, end_fill_id: int | None, status: str | None = None):
                     nonlocal cyc
                     if cyc:
                         avg_entry = None if cyc['incomplete'] else (cyc['en'] / cyc['ed'] if cyc['ed'] else None)
+                        final_status = status or ('CLOSED' if end is not None else 'OPEN')
                         c.execute(
                             'INSERT INTO trade_cycles('
                             'address,dex,coin,direction,start_time_ms,end_time_ms,avg_entry_px,exit_avg_px,'
@@ -737,7 +867,7 @@ def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
                                 cyc['closed'],
                                 cyc['pnl'],
                                 cyc['fees'],
-                                'CLOSED' if end else 'OPEN',
+                                final_status,
                                 cyc['count'],
                                 cyc['note'],
                                 cyc['start_fill_id'],
@@ -759,6 +889,7 @@ def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
                         'direction': direction,
                         'start': int(start),
                         'start_fill_id': int(start_fill_id),
+                        'last_fill_id': int(start_fill_id),
                         'en': (float(entry_px or 0) * entry_qty if not incomplete else 0.0),
                         'ed': (entry_qty if not incomplete else 0.0),
                         'xn': 0.0,
@@ -784,11 +915,18 @@ def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
                     before = float(r['start_position']) if r['start_position'] is not None else pos
                     after = before + delta
 
-                    if cyc and abs(before - pos) > 1e-8:
-                        gap_note = '仓位断点：本笔按 startPosition 继续计算'
-                        # A cycle-level warning only needs to appear once, even with many gaps.
-                        if gap_note not in cyc['note']:
-                            cyc['note'] = (cyc['note'] + '；' if cyc['note'] else '') + gap_note
+                    if cyc is not None:
+                        if abs(before) <= EPS:
+                            # Missing close fill(s): previous position vanished before a new open from 0.
+                            append_note(cyc, '仓位断点：缺失平仓记录，周期在此中断')
+                            finish(None, cyc['last_fill_id'], status='BROKEN')
+                        elif (cyc['direction'] == 'LONG' and before < -EPS) or (cyc['direction'] == 'SHORT' and before > EPS):
+                            # Missing close/flip fill(s): position jumped to the opposite direction.
+                            append_note(cyc, '仓位断点：缺失平仓/反手记录，周期在此中断')
+                            finish(None, cyc['last_fill_id'], status='BROKEN')
+                        elif abs(before - pos) > GAP_EPS:
+                            append_note(cyc, '仓位断点：本笔按 startPosition 继续计算')
+
                     if cyc is None and abs(before) > EPS:
                         cyc = new_cycle(
                             'LONG' if before > 0 else 'SHORT',
@@ -797,22 +935,22 @@ def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
                             note='历史仓位接续：监控开始前已存在仓位；真实开仓时间和初始开仓均价未知。此处时间仅代表首次观测到该仓位变化。',
                             incomplete=True,
                         )
-                    if abs(before) < EPS and abs(after) > EPS:
+                    if abs(before) <= EPS and abs(after) > EPS:
                         cyc = new_cycle('LONG' if after > 0 else 'SHORT', r['time_ms'], fill_id, px, abs(after))
                     elif abs(before) > EPS and abs(after) > EPS and before * after > 0:
-                        if abs(after) > abs(before):
+                        if abs(after) > abs(before) + EPS:
                             add = abs(after) - abs(before)
                             if cyc:
                                 cyc['en'] += px * add
                                 cyc['ed'] += add
                                 cyc['opened'] += add
-                        else:
+                        elif abs(after) < abs(before) - EPS:
                             close = abs(before) - abs(after)
                             if cyc:
                                 cyc['xn'] += px * close
                                 cyc['xd'] += close
                                 cyc['closed'] += close
-                    elif abs(before) > EPS and (abs(after) < EPS or before * after < 0):
+                    elif abs(before) > EPS and (abs(after) <= EPS or before * after < 0):
                         close = abs(before)
                         is_flip = abs(after) > EPS
                         close_fee = fee * (close / qty) if (is_flip and qty > EPS) else fee
@@ -824,7 +962,8 @@ def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
                             cyc['pnl'] += closed_pnl
                             cyc['fees'] += close_fee
                             cyc['count'] += 1
-                        finish(r['time_ms'], fill_id)
+                            cyc['last_fill_id'] = fill_id
+                        finish(r['time_ms'], fill_id, status='CLOSED')
                         terminal_fill = True
                         if is_flip:
                             cyc = new_cycle(
@@ -841,6 +980,7 @@ def rebuild_trade_cycles(db_path: str, address: str | None = None) -> int:
                         cyc['pnl'] += closed_pnl
                         cyc['fees'] += fee
                         cyc['count'] += 1
+                        cyc['last_fill_id'] = fill_id
                     pos = after
-                finish(None, None)
+                finish(None, None, status='OPEN')
             return len(groups)

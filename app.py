@@ -32,25 +32,35 @@ def fmt(v):
     except (TypeError,ValueError,OverflowError): return "—"
 def classify(r):
     coin=str(r.get("coin") or "")
-    if coin.startswith("@") or "/" in coin:
-        side=str(r.get("side") or "").upper()
+    side=str(r.get("side") or "").upper()
+    if coin.startswith(("@","#")) or "/" in coin or str(r.get("market_type") or "")=="SPOT":
         return "Spot 买入" if side in ("B","BUY") else "Spot 卖出" if side in ("A","SELL") else "Spot 成交待核验"
-    d=str(r.get("dir") or "").lower(); before=after=None
-    try:
-        before=float(r.get("start_position")); size=abs(float(r.get("sz") or 0))
-        side=str(r.get("side") or "").upper(); after=before+(size if side in ("B","BUY") else -size if side in ("A","SELL") else 0)
-    except (TypeError,ValueError): pass
+    d=str(r.get("dir") or "").lower()
     if "liquidat" in d:return "强平相关"
-    if "open" in d and "long" in d:return "开多"
-    if "open" in d and "short" in d:return "开空"
-    if "close" in d and "long" in d:return "平多" if after is not None and abs(after)<EPS else "减多/平多待核验"
-    if "close" in d and "short" in d:return "平空" if after is not None and abs(after)<EPS else "减空/平空待核验"
-    if "long" in d or "short" in d:return str(r.get("dir"))
-    if before is None or after is None:return "方向/动作待核验"
-    if abs(before)<EPS:return "开多" if after>0 else "开空" if after<0 else "待核验"
-    if before>0:
-        return "加多" if after>before+EPS else "减多" if after>EPS else "反手：平多开空" if after < -EPS else "平多"
-    return "加空" if after<before-EPS else "减空" if after < -EPS else "反手：平空开多" if after>EPS else "平空"
+    if "auto-deleverag" in d:return "自动减仓"
+    before=after=None
+    try:
+        raw_before=r.get("start_position")
+        if raw_before is not None and not pd.isna(raw_before):
+            before=float(raw_before); size=abs(float(r.get("sz") or 0))
+            signed=size if side in ("B","BUY") else -size if side in ("A","SELL") else None
+            if signed is not None: after=before+signed
+    except (TypeError,ValueError): pass
+    if before is not None and after is not None:
+        if abs(before)<=EPS:return "开多" if after>EPS else "开空" if after<-EPS else "待核验"
+        if before>EPS:
+            if after>before+EPS:return "加多"
+            if after>EPS:return "减多" if after<before-EPS else "方向/动作待核验"
+            return "反手：平多开空" if after<-EPS else "平多"
+        if after<before-EPS:return "加空"
+        if after<-EPS:return "减空" if after>before+EPS else "方向/动作待核验"
+        return "反手：平空开多" if after>EPS else "平空"
+    if "long" in d and "short" in d:return "反手：平多开空" if d.find("long")<d.find("short") else "反手：平空开多"
+    if "open" in d and "long" in d:return "开多/加多待核验"
+    if "open" in d and "short" in d:return "开空/加空待核验"
+    if "close" in d and "long" in d:return "减多/平多待核验"
+    if "close" in d and "short" in d:return "减空/平空待核验"
+    return "方向/动作待核验"
 def fills_frame(df):
     if df.empty:return df
     x=df.copy(); x["action"]=x.apply(classify,axis=1)
@@ -59,7 +69,7 @@ def fills_frame(df):
     before=pd.to_numeric(x["start_position"],errors="coerce")
     size=pd.to_numeric(x["sz"],errors="coerce").abs()
     side=x["side"].astype(str).str.upper()
-    signed=size.where(side.isin(["B","BUY"]),-size.where(side.isin(["A","SELL"]),0))
+    signed=size.where(side.isin(["B","BUY"]),(-size).where(side.isin(["A","SELL"])))
     x["end_position"]=before+signed
     x["time_label"]=pd.to_datetime(x.time_ms,unit="ms",utc=True).dt.strftime("%Y-%m-%d %H:%M:%S")
     x["wallet_label"]=x.apply(lambda r:r.get("label") or str(r.address)[:10]+"…",axis=1)
@@ -245,7 +255,7 @@ def analysis_page(address,selected_coin):
     cyc=cyc.copy();cyc["net"]=pd.to_numeric(cyc.realized_pnl,errors="coerce").fillna(0)-pd.to_numeric(cyc.fees,errors="coerce").fillna(0)
     closed=cyc[cyc.status=="CLOSED"].copy();wins=closed[closed.net>0];loss=closed[closed.net<0]
     pf=wins.net.sum()/abs(loss.net.sum()) if len(loss) and abs(loss.net.sum())>0 else None
-    m=st.columns(5);m[0].metric("已完成周期",len(closed));m[1].metric("胜率",f"{len(wins)/len(closed)*100:.1f}%" if len(closed) else "—");m[2].metric("累计净盈亏",f"USD {closed.net.sum():,.2f}");m[3].metric("Profit Factor",f"{pf:.2f}" if pf is not None else "—");m[4].metric("未平仓周期",int((cyc.status!="CLOSED").sum()))
+    m=st.columns(5);m[0].metric("已完成周期",len(closed));m[1].metric("胜率",f"{len(wins)/len(closed)*100:.1f}%" if len(closed) else "—");m[2].metric("累计净盈亏",f"USD {closed.net.sum():,.2f}");m[3].metric("Profit Factor",f"{pf:.2f}" if pf is not None else "—");m[4].metric("未平仓周期",int((cyc.status=="OPEN").sum()))
     if not closed.empty:
         closed["结束时间"]=pd.to_datetime(closed.end_time_ms,unit="ms",utc=True);closed=closed.sort_values(["结束时间","id"]);closed["累计净盈亏"]=closed.net.cumsum()
         st.subheader("累计净盈亏曲线");st.line_chart(closed.set_index("结束时间")[["累计净盈亏"]],use_container_width=True)
@@ -343,7 +353,7 @@ def perp_trade_page(address,selected_coin,market_scope):
             for p in pos.itertuples():
                 direction="多头" if float(p.szi)>0 else "空头"
                 dex=str(p.dex or "")
-                candidates=cyc[(cyc.dex.fillna("")==dex)&(cyc.coin==p.coin)&(cyc.status!="CLOSED")] if not cyc.empty else pd.DataFrame()
+                candidates=cyc[(cyc.dex.fillna("")==dex)&(cyc.coin==p.coin)&(cyc.status=="OPEN")] if not cyc.empty else pd.DataFrame()
                 with st.expander(f"{p.coin} · {direction} · 当前数量 {float(p.szi):,.8g}",expanded=True):
                     m=st.columns(4)
                     m[0].metric("当前持仓数量",f"{float(p.szi):,.8g}")
